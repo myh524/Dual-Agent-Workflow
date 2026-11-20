@@ -4,6 +4,7 @@ import subprocess
 import threading
 
 from windows_job import WindowsJob, popen_in_job
+from workflow_lock import WorkflowLock, WorkflowLockedError
 
 from pathlib import Path
 from datetime import datetime
@@ -59,7 +60,6 @@ class ProcessManager:
                     job.close()
 
             runtime = self.runtime_dir(project)
-
             state = self.read_state(project)
 
             return {
@@ -111,6 +111,14 @@ class ProcessManager:
 
             runtime = self.runtime_dir(project)
 
+            try:
+                with WorkflowLock(runtime):
+                    pass
+            except WorkflowLockedError as exc:
+                raise RuntimeError(
+                    "Project is locked by another workflow"
+                ) from exc
+
             state = self.read_state(project)
 
             if state:
@@ -161,10 +169,6 @@ class ProcessManager:
                 parents=True,
                 exist_ok=True
             )
-
-            pause_file = runtime / "pause.request"
-
-            pause_file.unlink(missing_ok=True)
 
             command = [
                 sys.executable,

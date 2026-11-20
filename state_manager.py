@@ -1,5 +1,6 @@
 import json
 import os
+import time
 
 from pathlib import Path
 from datetime import datetime, timezone
@@ -77,7 +78,16 @@ class StateManager:
             encoding="utf-8"
         )
 
-        os.replace(temp_file, self.state_file)
+        # Windows can briefly deny replacement while a status reader has
+        # state.json open. Keep the atomic replace and retry that contention.
+        for attempt in range(20):
+            try:
+                os.replace(temp_file, self.state_file)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 19:
+                    raise
+                time.sleep(0.02)
 
     def log(self, event, data=None):
 

@@ -146,6 +146,9 @@ def main():
 
 def run_locked(args, config, mode, project, workspace, runtime):
 
+    if not args.resume:
+        (runtime / "pause.request").unlink(missing_ok=True)
+
     state_manager = StateManager(runtime)
     state = state_manager.load()
 
