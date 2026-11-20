@@ -1,0 +1,260 @@
+import json
+import sys
+import subprocess
+import threading
+
+from windows_job import WindowsJob, popen_in_job
+
+from pathlib import Path
+from datetime import datetime
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+class ProcessManager:
+
+    def __init__(self, root=ROOT):
+
+        self.root = Path(root)
+        self.processes = {}
+        self.jobs = {}
+        self.lock = threading.RLock()
+
+    def runtime_dir(self, project):
+
+        if not project or not all(
+            c.isalnum() or c in "-_"
+            for c in project
+        ):
+            raise ValueError("Invalid project name")
+
+        return self.root / "runtime" / project
+
+    def read_state(self, project):
+
+        path = self.runtime_dir(project) / "state.json"
+
+        if not path.exists():
+            return {}
+
+        return json.loads(
+            path.read_text(encoding="utf-8-sig")
+        )
+
+    def status(self, project):
+
+        with self.lock:
+
+            process = self.processes.get(project)
+
+            running = (
+                process is not None
+                and process.poll() is None
+            )
+
+            if process is not None and not running:
+                job = self.jobs.pop(project, None)
+                if job is not None:
+                    job.close()
+
+            runtime = self.runtime_dir(project)
+
+            state = self.read_state(project)
+
+            return {
+                "project": project,
+                "managed_running": running,
+                "pid": process.pid if running else None,
+                "exit_code": (
+                    process.poll()
+                    if process is not None
+                    else None
+                ),
+                "saved_status": state.get(
+                    "status", "not_started"
+                ),
+                "phase": state.get("phase"),
+                "round": state.get("round", 0),
+                "pause_requested": (
+                    runtime / "pause.request"
+                ).exists()
+            }
+
+    def start(
+        self,
+        project,
+        mode="codex",
+        max_rounds=10,
+        resume=False
+    ):
+
+        with self.lock:
+
+            if mode not in ("mock", "codex"):
+                raise ValueError("Invalid mode")
+
+            if type(max_rounds) is not int:
+                raise ValueError("max_rounds must be integer")
+
+            if not 1 <= max_rounds <= 100:
+                raise ValueError(
+                    "max_rounds must be between 1 and 100"
+                )
+
+            current = self.status(project)
+
+            if current["managed_running"]:
+                raise RuntimeError(
+                    "Project is already running"
+                )
+
+            runtime = self.runtime_dir(project)
+
+            state = self.read_state(project)
+
+            if state:
+
+                if state.get("phase") == "executing":
+                    raise RuntimeError(
+                        "Interrupted execution requires "
+                        "manual inspection"
+                    )
+
+                if not resume:
+                    raise RuntimeError(
+                        "Project state already exists. "
+                        "Use resume when appropriate."
+                    )
+
+                if state.get("status") not in (
+                    "paused", "usage_limit"
+                ):
+                    raise RuntimeError(
+                        "Project cannot be resumed "
+                        "from its current status"
+                    )
+
+            elif resume:
+
+                raise RuntimeError(
+                    "No saved state to resume"
+                )
+
+            if mode == "codex":
+
+                metadata = (
+                    self.root / "projects" / project
+                )
+
+                for name in (
+                    "objective.md",
+                    "master_plan.md"
+                ):
+
+                    if not (metadata / name).is_file():
+                        raise RuntimeError(
+                            f"Missing project file: {name}"
+                        )
+
+            runtime.mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            pause_file = runtime / "pause.request"
+
+            pause_file.unlink(missing_ok=True)
+
+            command = [
+                sys.executable,
+                "-u",
+                str(self.root / "main.py"),
+                "--mode", mode,
+                "--project", project,
+                "--max-rounds", str(max_rounds)
+            ]
+
+            if resume:
+                command.append("--resume")
+
+            timestamp = datetime.now().strftime(
+                "%Y%m%d_%H%M%S_%f"
+            )
+
+            log_path = (
+                runtime /
+                f"orchestrator_{timestamp}.log"
+            )
+
+            job = WindowsJob()
+            try:
+                with log_path.open("ab") as log:
+                    process = popen_in_job(
+                        job, command,
+                        cwd=str(self.root),
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=subprocess.STDOUT
+                    )
+            except BaseException:
+                job.close()
+                raise
+
+            self.jobs[project] = job
+            self.processes[project] = process
+            threading.Thread(
+                target=self._reap, args=(project, process, job),
+                daemon=True
+            ).start()
+
+            return {
+                "project": project,
+                "pid": process.pid,
+                "log": str(log_path),
+                "command": command
+            }
+
+    def _reap(self, project, process, job):
+        process.wait()
+        with self.lock:
+            if self.jobs.get(project) is job:
+                self.jobs.pop(project)
+                job.close()
+
+    def request_pause(self, project):
+
+        with self.lock:
+
+            current = self.status(project)
+
+            if not current["managed_running"]:
+                raise RuntimeError(
+                    "No managed process is running"
+                )
+
+            path = (
+                self.runtime_dir(project)
+                / "pause.request"
+            )
+
+            path.write_text(
+                datetime.now().isoformat(),
+                encoding="utf-8"
+            )
+
+            return {
+                "project": project,
+                "pause_requested": True,
+                "pid": current["pid"]
+            }
+
+    def close(self):
+        """Stop processes started by this manager, including descendants."""
+        with self.lock:
+            for job in self.jobs.values():
+                job.close()
+            self.jobs.clear()
+            for process in self.processes.values():
+                if process.poll() is None:
+                    process.wait(timeout=10)

@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dual Agent Control Center</title>
+
+<style>
+
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    color: #e5eaf3;
+    background: #10141d;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+.container {
+    max-width: 1200px;
+    margin: auto;
+    padding: 28px;
+}
+
+header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 24px;
+}
+
+h1 { font-size: 26px; margin: 0; }
+h2 { font-size: 18px; margin-top: 0; }
+p { line-height: 1.6; }
+
+.muted { color: #95a4bc; }
+
+.grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 16px;
+    margin: 16px 0;
+}
+
+.agents {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 16px;
+}
+
+.card {
+    background: #1b2331;
+    border: 1px solid #303b4d;
+    border-radius: 12px;
+    padding: 20px;
+    overflow-wrap: anywhere;
+}
+
+.number {
+    font-size: 30px;
+    font-weight: 650;
+    margin: 10px 0;
+}
+
+.blue { color: #83acff; }
+.green { color: #6ccda1; }
+.orange { color: #e8b86a; }
+
+.bar {
+    height: 12px;
+    background: #303b4d;
+    border-radius: 6px;
+    overflow: hidden;
+    display: flex;
+    margin: 12px 0;
+}
+
+#cachedBar { background: #6ccda1; }
+#uncachedBar { background: #e8b86a; }
+
+.chart-row {
+    display: grid;
+    grid-template-columns: 55px 1fr 100px;
+    align-items: center;
+    gap: 12px;
+    margin: 14px 0;
+}
+
+.chart-track {
+    background: #283345;
+    border-radius: 5px;
+    overflow: hidden;
+    height: 22px;
+}
+
+.chart-value {
+    height: 100%;
+    border-radius: 5px;
+}
+
+.logs {
+    height: 330px;
+    overflow-y: auto;
+    background: #0b1018;
+    padding: 16px;
+    border-radius: 8px;
+    font-family: Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+a { color: #83acff; }
+
+@media (max-width: 800px) {
+    .grid { grid-template-columns: repeat(2, 1fr); }
+    .agents { grid-template-columns: 1fr; }
+    .container { padding: 16px; }
+}
+
+</style>
+</head>
+
+<body>
+<div class="container">
+
+<header>
+    <div>
+        <h1>Dual Agent Control Center</h1>
+        <p class="muted" id="project">Loading...</p>
+    </div>
+    <div id="connection" class="muted">Connecting...</div>
+</header>
+
+<div class="grid">
+    <div class="card">
+        <div class="muted">累计 Tokens</div>
+        <div class="number" id="totalTokens">-</div>
+    </div>
+
+    <div class="card">
+        <div class="muted">Agent 调用次数</div>
+        <div class="number" id="calls">-</div>
+    </div>
+
+    <div class="card">
+        <div class="muted">执行轮次</div>
+        <div class="number" id="round">-</div>
+    </div>
+
+    <div class="card">
+        <div class="muted">项目保存状态</div>
+        <div class="number" id="status">-</div>
+    </div>
+</div>
+
+<div class="agents">
+    <div class="card">
+        <h2 class="blue">Reviewer</h2>
+        <p id="reviewerModel"></p>
+        <div class="muted">累计 Tokens</div>
+        <div class="number blue" id="reviewerTokens">-</div>
+        <p id="reviewerCalls"></p>
+        <p class="muted" id="reviewerThread"></p>
+    </div>
+
+    <div class="card">
+        <h2 class="green">Executor</h2>
+        <p id="executorModel"></p>
+        <div class="muted">累计 Tokens</div>
+        <div class="number green" id="executorTokens">-</div>
+        <p id="executorCalls"></p>
+        <p class="muted" id="executorThread"></p>
+    </div>
+</div>
+
+<div class="grid" style="grid-template-columns:1fr 1fr">
+    <div class="card">
+        <h2>输入 Token 构成</h2>
+        <div class="bar">
+            <div id="cachedBar"></div>
+            <div id="uncachedBar"></div>
+        </div>
+        <p class="green" id="cachedText"></p>
+        <p class="orange" id="uncachedText"></p>
+        <p id="outputText"></p>
+    </div>
+
+    <div class="card">
+        <h2>账号额度监控</h2>
+        <p>额度耗尽事件：
+            <strong id="limitEvents">-</strong>
+        </p>
+        <p>账号剩余额度：未知</p>
+        <a href="https://chatgpt.com/settings/usage"
+           target="_blank" rel="noopener noreferrer">
+            查看官方额度
+        </a>
+        <p class="muted">Token 统计不等于订阅额度。</p>
+    </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+    <h2>每轮 Token 消耗</h2>
+    <div id="chart"></div>
+</div>
+
+<div class="card" style="margin-top:16px">
+    <h2>当前工程任务</h2>
+    <pre id="currentTask">-</pre>
+</div>
+
+<div class="card" style="margin-top:16px">
+    <h2>最近审查意见</h2>
+    <pre id="latestReview">-</pre>
+</div>
+
+<div class="card" style="margin-top:16px">
+    <h2>最近执行报告</h2>
+    <pre id="latestReport">-</pre>
+</div>
+
+<div class="card" style="margin-top:16px">
+    <h2>实时事件日志</h2>
+    <div class="logs" id="logs"></div>
+</div>
+
+<p class="muted" id="updated"></p>
+
+</div>
+
+<script>
+
+const $ = id => document.getElementById(id);
+
+function number(value) {
+    return Number(value || 0).toLocaleString();
+}
+
+function text(id, value) {
+    $(id).textContent = value;
+}
+
+function renderAgent(role, state, config, usage) {
+
+    const settings = config[role] || {};
+    const stats = usage[role] || {};
+
+    text(role + "Model",
+        "下次调用配置: " +
+        (settings.model || "default") + " / " +
+        (settings.reasoning_effort || "default")
+    );
+
+    text(role + "Tokens", number(stats.total_tokens));
+
+    text(role + "Calls",
+        "调用次数: " + number(stats.calls) +
+        " | 成功: " + number(stats.completed_turns)
+    );
+
+    text(role + "Thread",
+        "Thread: " + (state[role + "_thread_id"] || "-")
+    );
+}
+
+function renderChart(history) {
+
+    const chart = $("chart");
+
+    chart.replaceChildren();
+
+    const sorted = [...history].sort((a, b) =>
+        a.file.slice(a.file.indexOf("_")).localeCompare(
+            b.file.slice(b.file.indexOf("_"))
+        )
+    );
+
+    const max = Math.max(
+        1,
+        ...sorted.map(x => x.total_tokens || 0)
+    );
+
+    const count = {reviewer: 0, executor: 0};
+
+    for (const record of sorted) {
+
+        const role = record.role;
+        count[role]++;
+
+        const row = document.createElement("div");
+        row.className = "chart-row";
+
+        const label = document.createElement("span");
+        label.textContent =
+            (role === "reviewer" ? "R" : "E") +
+            count[role];
+
+        const track = document.createElement("div");
+        track.className = "chart-track";
+
+        const bar = document.createElement("div");
+        bar.className = "chart-value";
+
+        bar.style.width =
+            (record.total_tokens / max * 100) + "%";
+
+        bar.style.background =
+            role === "reviewer" ? "#83acff" : "#6ccda1";
+
+        const value = document.createElement("span");
+        value.textContent = number(record.total_tokens);
+
+        track.appendChild(bar);
+
+        row.append(label, track, value);
+        chart.appendChild(row);
+    }
+}
+
+async function refresh() {
+
+    try {
+
+        const response = await fetch("/api/dashboard", {
+            cache: "no-store"
+        });
+
+        if (!response.ok) {
+            throw new Error("HTTP " + response.status);
+        }
+
+        const data = await response.json();
+
+        const state = data.state;
+        const config = data.config;
+        const usage = data.usage;
+        const total = usage.total;
+
+        text("project", "Project: " + data.project);
+
+        text("connection", "Dashboard connected");
+        $("connection").className = "green";
+
+        text("totalTokens", number(total.total_tokens));
+        text("calls", number(total.calls));
+        text("round", state.round ?? 0);
+        text("status", state.status || "not started");
+
+        renderAgent("reviewer", state, config, usage);
+        renderAgent("executor", state, config, usage);
+
+        const cachedPercent = total.input_tokens
+            ? total.cached_input_tokens /
+              total.input_tokens * 100
+            : 0;
+
+        $("cachedBar").style.width =
+            cachedPercent + "%";
+
+        $("uncachedBar").style.width =
+            (total.input_tokens ? 100 - cachedPercent : 0) + "%";
+
+        text("cachedText",
+            "缓存输入: " +
+            number(total.cached_input_tokens) +
+            " (" + cachedPercent.toFixed(1) + "%)"
+        );
+
+        text("uncachedText",
+            "非缓存输入: " +
+            number(total.uncached_input_tokens)
+        );
+
+        text("outputText",
+            "输出: " + number(total.output_tokens)
+        );
+
+        text("limitEvents", total.usage_limit_events);
+
+        renderChart(usage.history);
+
+        text("currentTask",
+            JSON.stringify(state.current_task || {}, null, 2)
+        );
+
+        text("latestReview",
+            JSON.stringify(state.latest_review || {}, null, 2)
+        );
+
+        text("latestReport",
+            JSON.stringify(state.latest_report || {}, null, 2)
+        );
+
+        text("logs",
+            data.events.map(e =>
+                "[" + e.timestamp + "] " +
+                e.event + " " +
+                JSON.stringify(e.data)
+            ).join("\n\n")
+        );
+
+        text("updated",
+            "页面刷新时间: " + new Date().toLocaleString() +
+            " | 状态更新时间: " + (state.updated_at || "-")
+        );
+
+    } catch (error) {
+
+        text("connection",
+            "Connection error: " + error.message
+        );
+
+        $("connection").className = "orange";
+    }
+
+    setTimeout(refresh, 3000);
+}
+
+refresh();
+
+</script>
+</body>
+</html>

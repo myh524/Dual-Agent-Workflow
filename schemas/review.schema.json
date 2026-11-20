@@ -1,0 +1,101 @@
+{
+  "type": "object",
+  "properties": {
+    "decision": {
+      "type": "string",
+      "enum": [
+        "continue",
+        "revise",
+        "complete",
+        "blocked",
+        "needs_human"
+      ]
+    },
+    "review_summary": {
+      "type": "string"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "evidence_checked": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "next_task": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string"
+            },
+            "objective": {
+              "type": "string"
+            },
+            "context": {
+              "type": "string"
+            },
+            "instructions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "acceptance_criteria": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "deliverables": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "constraints": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "task_id",
+            "objective",
+            "context",
+            "instructions",
+            "acceptance_criteria",
+            "deliverables",
+            "constraints"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "human_approval_required": {
+      "type": "boolean"
+    },
+    "completion_reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision",
+    "review_summary",
+    "findings",
+    "evidence_checked",
+    "next_task",
+    "human_approval_required",
+    "completion_reason"
+  ],
+  "additionalProperties": false
+}

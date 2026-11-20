@@ -1,0 +1,226 @@
+import argparse
+import json
+
+from pathlib import Path
+
+from mock_runner import MockRunner
+from codex_runner import CodexRunner
+from state_manager import StateManager
+from orchestrator import Orchestrator
+from workflow_lock import WorkflowLock, WorkflowLockedError
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+def main():
+
+    parser = argparse.ArgumentParser(
+        description="Dual Agent Workflow V1"
+    )
+
+    parser.add_argument(
+        "--mode",
+        choices=["mock", "codex"],
+        default=None
+    )
+
+    parser.add_argument(
+        "--project",
+        default=None
+    )
+
+    parser.add_argument(
+        "--status",
+        action="store_true"
+    )
+
+    parser.add_argument(
+        "--resume",
+        action="store_true"
+    )
+
+    parser.add_argument(
+        "--max-rounds",
+        type=int,
+        default=None
+    )
+
+    args = parser.parse_args()
+
+    config = json.loads(
+        (ROOT / "config" / "config.json").read_text(
+            encoding="utf-8-sig"
+        )
+    )
+
+    mode = args.mode or config["mode"]
+
+    project = args.project or (
+        "mock_demo" if mode == "mock"
+        else "codex_demo"
+    )
+
+    is_mock_project = (
+        project == "mock_demo"
+        or project.startswith("process_test_")
+    )
+
+    if mode == "mock" and not is_mock_project:
+        parser.error(
+            "Mock mode only supports mock_demo "
+            "or process_test_*"
+        )
+
+    if mode == "codex" and is_mock_project:
+        parser.error(
+            "Use a separate Codex project"
+        )
+
+    if (
+        not project
+        or project in {".", ".."}
+        or not all(
+            c.isalnum() or c in "-_"
+            for c in project
+        )
+    ):
+        parser.error("Invalid project name")
+
+    if args.max_rounds is not None:
+
+        if args.max_rounds < 1:
+            parser.error("max-rounds must be positive")
+
+        config["max_rounds"] = args.max_rounds
+
+    workspace = ROOT / "workspace" / project
+    runtime = ROOT / "runtime" / project
+    metadata = ROOT / "projects" / project
+
+    if mode == "codex":
+
+        for name in ["objective.md", "master_plan.md"]:
+
+            if not (metadata / name).is_file():
+
+                print(f"Missing project file: {name}")
+                return 1
+
+    print("=" * 55)
+    print("DUAL AGENT WORKFLOW V1")
+    print(f"Mode: {mode}")
+    print(f"Project: {project}")
+    print(f"Max rounds: {config['max_rounds']}")
+    print("=" * 55)
+
+    if args.status:
+
+        state_file = runtime / "state.json"
+
+        if not state_file.exists():
+            print("Project has not started.")
+            return 0
+
+        state = json.loads(
+            state_file.read_text(encoding="utf-8-sig")
+        )
+
+        print(json.dumps(
+            state,
+            ensure_ascii=False,
+            indent=2
+        ))
+
+        return 0
+
+    try:
+        with WorkflowLock(runtime):
+            return run_locked(
+                args, config, mode, project, workspace, runtime
+            )
+    except WorkflowLockedError as exc:
+        print(exc)
+        return 2
+
+
+def run_locked(args, config, mode, project, workspace, runtime):
+
+    state_manager = StateManager(runtime)
+    state = state_manager.load()
+
+    if args.resume:
+
+        if state["phase"] == "executing":
+
+            print(
+                "Unsafe to resume automatically. "
+                "Inspect previous execution first."
+            )
+
+            return 1
+
+        if state["status"] not in {
+            "paused", "usage_limit", "running"
+        }:
+
+            print(
+                "Cannot resume project with status:",
+                state["status"]
+            )
+
+            return 1
+
+        (runtime / "pause.request").unlink(missing_ok=True)
+
+        if state["status"] in {"paused", "usage_limit"}:
+
+            state["status"] = "running"
+            state.pop("stop_reason", None)
+
+            state_manager.save(state)
+
+            state_manager.log(
+                "SYSTEM_RESUME",
+                project
+            )
+
+    if mode == "mock":
+
+        runner = MockRunner(workspace)
+
+    else:
+
+        runner = CodexRunner(
+            ROOT,
+            workspace,
+            runtime,
+            config,
+            state_manager
+        )
+
+    orchestrator = Orchestrator(
+        runner,
+        state_manager,
+        config
+    )
+
+    state = orchestrator.run()
+
+    print("=" * 55)
+    print(f"FINAL STATUS: {state['status']}")
+    print(f"TOTAL ROUNDS: {state['round']}")
+    print(f"ATTEMPTS: {state['attempts']}")
+    print(f"REVISIONS: {state['revisions']}")
+    print(f"REVIEWER ID: {state['reviewer_thread_id']}")
+    print(f"EXECUTOR ID: {state['executor_thread_id']}")
+    print(f"WORKSPACE: {workspace}")
+    print(f"STATE FILE: {state_manager.state_file}")
+    print("=" * 55)
+
+    return 0 if state["status"] == "completed" else 1
+
+
+if __name__ == "__main__":
+
+    raise SystemExit(main())

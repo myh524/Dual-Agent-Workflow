@@ -1,0 +1,24 @@
+{
+    "mode":  "mock",
+    "max_rounds":  30,
+    "max_revisions_per_task":  2,
+    "agent_timeout_seconds":  1200,
+    "max_network_retries":  2,
+    "stop_on_usage_limit":  true,
+    "pause_on_human_approval":  true,
+    "auto_purchase_credits":  false,
+    "reviewer":  {
+                     "role_file":  "agents/reviewer.md",
+                     "schema_file":  "schemas/review.schema.json",
+                     "sandbox":  "read-only",
+                     "model":  "gpt-6.1-sol",
+                     "reasoning_effort":  "high"
+                 },
+    "executor":  {
+                     "role_file":  "agents/executor.md",
+                     "schema_file":  "schemas/report.schema.json",
+                     "sandbox":  "workspace-write",
+                     "model":  "gpt-6.1-sol",
+                     "reasoning_effort":  "medium"
+                 }
+}

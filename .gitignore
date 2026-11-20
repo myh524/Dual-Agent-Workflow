@@ -1,0 +1,44 @@
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Sensitive information
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Runtime data
+runtime/
+logs/
+workspace/
+projects/
+
+# Temporary backups
+*.bak
+*.bak.*
+*.before_*
+
+# Logs
+*.log
+*.jsonl
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
