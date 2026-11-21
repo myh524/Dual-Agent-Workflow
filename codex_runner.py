@@ -3,6 +3,7 @@ import shutil
 import subprocess
 
 from windows_job import WindowsJob
+from launch_safety import require_codex_opt_in
 
 from pathlib import Path
 from datetime import datetime
@@ -26,6 +27,7 @@ class CodexRunner:
         config,
         state_manager
     ):
+        require_codex_opt_in("codex")
 
         self.root = Path(root).resolve()
         self.workspace = Path(workspace).resolve()

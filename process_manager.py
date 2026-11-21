@@ -3,15 +3,27 @@ import math
 import sys
 import subprocess
 import threading
+import time
 
 from windows_job import WindowsJob, popen_in_job
 from workflow_lock import WorkflowLock, WorkflowLockedError
+from launch_safety import effective_config, require_codex_opt_in, validate_real_project, write_snapshot
 
 from pathlib import Path
 from datetime import datetime
 
 
 ROOT = Path(__file__).resolve().parent
+
+
+def launch_gated(function):
+    def guarded(self, *args, **kwargs):
+        try:
+            with WorkflowLock(self.root / "config" / "settings_control"):
+                return function(self, *args, **kwargs)
+        except WorkflowLockedError as exc:
+            raise RuntimeError("Settings or another launch are in progress") from exc
+    return guarded
 
 
 class ProcessManager:
@@ -82,6 +94,7 @@ class ProcessManager:
                 ).exists()
             }
 
+    @launch_gated
     def start(
         self,
         project,
@@ -115,6 +128,7 @@ class ProcessManager:
                 raise ValueError("Mock mode requires mock_demo or process_test_* project")
             if mode == "codex" and mock_project:
                 raise ValueError("Codex mode requires a separate project")
+            require_codex_opt_in(mode)
 
             current = self.status(project)
 
@@ -163,22 +177,9 @@ class ProcessManager:
                     "No saved state to resume"
                 )
 
+            config = effective_config(self.root, project, mode, max_rounds)
             if mode == "codex":
-
-                metadata = (
-                    self.root / "projects" / project
-                )
-
-                for name in (
-                    "objective.md",
-                    "master_plan.md"
-                ):
-
-                    path = metadata / name
-                    if not path.is_file() or not path.read_text(encoding="utf-8-sig").strip():
-                        raise RuntimeError(
-                            f"Missing or empty project file: {name}"
-                        )
+                validate_real_project(self.root, project, config)
 
             runtime.mkdir(
                 parents=True,
@@ -202,6 +203,8 @@ class ProcessManager:
             timestamp = datetime.now().strftime(
                 "%Y%m%d_%H%M%S_%f"
             )
+            write_snapshot(self.root, project, timestamp, config)
+            command.extend(("--launch-id", timestamp))
 
             log_path = (
                 runtime /
@@ -228,6 +231,21 @@ class ProcessManager:
                 target=self._reap, args=(project, process, job),
                 daemon=True
             ).start()
+
+            # Keep the cross-process settings gate until the child holds
+            # its workflow lock (or has exited). No other dashboard can
+            # save settings in the launch gap.
+            deadline = time.monotonic() + 10
+            while process.poll() is None:
+                try:
+                    with WorkflowLock(runtime):
+                        pass
+                except WorkflowLockedError:
+                    break
+                if time.monotonic() >= deadline:
+                    job.close()
+                    raise RuntimeError("Workflow did not acquire its lock")
+                time.sleep(.02)
 
             return {
                 "project": project,

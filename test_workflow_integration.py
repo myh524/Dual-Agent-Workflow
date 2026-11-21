@@ -100,6 +100,13 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn("workflow lock", child.stdout.lower())
         self.assertFalse((self.runtime / "state.json").exists())
 
+    def test_direct_launch_respects_settings_gate(self):
+        with WorkflowLock(self.root / "config" / "settings_control"):
+            result, output = self.call_main()
+        self.assertEqual(result, 2)
+        self.assertIn("settings", output.lower())
+        self.assertFalse((self.runtime / "state.json").exists())
+
     def test_status_is_read_only_even_when_lock_is_held(self):
         with WorkflowLock(self.runtime):
             result, output = self.call_main("--status")

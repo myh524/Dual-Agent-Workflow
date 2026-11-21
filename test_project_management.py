@@ -1,6 +1,9 @@
 """Project management never invokes Codex."""
 import http.client
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +12,7 @@ from pathlib import Path
 
 from dashboard_server import create_server
 from process_manager import ProcessManager
+from workflow_lock import WorkflowLock
 
 
 class ProjectManagementTests(unittest.TestCase):
@@ -84,6 +88,39 @@ class ProjectManagementTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             statuses = list(pool.map(lambda _: self.request("POST", "/api/settings", body)[0], range(2)))
         self.assertEqual(sorted(statuses), [200, 409])
+
+    def test_other_dashboard_launch_gate_blocks_save(self):
+        self.request("POST", "/api/projects", {"name": "process_test_new"})
+        initial = self.request("GET", "/api/settings?project=process_test_new")[1]
+        body = {"project": "process_test_new", "revision": initial["revision"], "roles": initial["roles"]}
+        with WorkflowLock(self.root / "config" / "settings_control"):
+            self.assertEqual(self.request("POST", "/api/settings", body)[0], 409)
+        self.assertEqual(self.request("POST", "/api/settings", body)[0], 200)
+
+    def test_separate_process_launch_gate_blocks_save_and_start(self):
+        self.request("POST", "/api/projects", {"name": "process_test_new"})
+        initial = self.request("GET", "/api/settings?project=process_test_new")[1]
+        body = {"project": "process_test_new", "revision": initial["revision"], "roles": initial["roles"]}
+        code = ("import sys; from pathlib import Path; from workflow_lock import WorkflowLock; "
+                "lock=WorkflowLock(Path(sys.argv[1])/'config'/'settings_control'); "
+                "lock.acquire(); print('READY', flush=True); sys.stdin.read(1); lock.release()")
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parent)
+        holder = subprocess.Popen([sys.executable, "-c", code, str(self.root)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "READY")
+            self.assertEqual(self.request("POST", "/api/settings", body)[0], 409)
+            with self.assertRaisesRegex(RuntimeError, "in progress"):
+                self.manager.start("process_test_new", mode="mock")
+        finally:
+            holder.stdin.write("x")
+            holder.stdin.flush()
+            holder.wait(timeout=5)
+            holder.stdin.close()
+            holder.stdout.close()
+            holder.stderr.close()
 
     def test_dashboard_omits_objective_and_event_data(self):
         self.request("POST", "/api/projects", {"name": "process_test_new"})

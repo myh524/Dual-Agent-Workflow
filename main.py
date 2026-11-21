@@ -1,6 +1,8 @@
 import argparse
 import json
 import math
+import sys
+from datetime import datetime
 
 from pathlib import Path
 
@@ -9,13 +11,26 @@ from codex_runner import CodexRunner
 from state_manager import StateManager
 from orchestrator import Orchestrator
 from workflow_lock import WorkflowLock, WorkflowLockedError
-from project_store import read_settings
+from launch_safety import effective_config, load_snapshot, require_codex_opt_in, validate_real_project, write_snapshot
 
 
 ROOT = Path(__file__).resolve().parent
 
 
 def main():
+    # Managed children inherit a snapshot while their parent holds this
+    # gate. Direct launches hold it for their whole run.
+    if "--launch-id" in sys.argv or "--status" in sys.argv:
+        return _main()
+    try:
+        with WorkflowLock(ROOT / "config" / "settings_control"):
+            return _main()
+    except WorkflowLockedError:
+        print("Settings or another launch are in progress")
+        return 2
+
+
+def _main():
 
     parser = argparse.ArgumentParser(
         description="Dual Agent Workflow V1"
@@ -49,6 +64,7 @@ def main():
     )
 
     parser.add_argument("--mock-delay-seconds", type=float, default=0)
+    parser.add_argument("--launch-id", default=None)
 
     args = parser.parse_args()
 
@@ -64,8 +80,12 @@ def main():
         "mock_demo" if mode == "mock"
         else "codex_demo"
     )
-    for role, values in read_settings(ROOT, project)["roles"].items():
-        config.setdefault(role, {}).update(values)
+    config = (load_snapshot(ROOT, project, args.launch_id) if args.launch_id else
+              effective_config(ROOT, project, mode, args.max_rounds or config["max_rounds"]))
+    try:
+        require_codex_opt_in(mode)
+    except RuntimeError as exc:
+        parser.error(str(exc))
 
     is_mock_project = (
         project == "mock_demo"
@@ -107,17 +127,13 @@ def main():
 
     workspace = ROOT / "workspace" / project
     runtime = ROOT / "runtime" / project
-    metadata = ROOT / "projects" / project
 
     if mode == "codex":
-
-        for name in ["objective.md", "master_plan.md"]:
-
-            path = metadata / name
-            if not path.is_file() or not path.read_text(encoding="utf-8-sig").strip():
-
-                print(f"Missing or empty project file: {name}")
-                return 1
+        try:
+            validate_real_project(ROOT, project, config)
+        except RuntimeError as exc:
+            print(exc)
+            return 1
 
     print("=" * 55)
     print("DUAL AGENT WORKFLOW V1")
@@ -148,6 +164,8 @@ def main():
 
     try:
         with WorkflowLock(runtime):
+            if not args.status and not args.launch_id:
+                write_snapshot(ROOT, project, datetime.now().strftime("%Y%m%d_%H%M%S_%f"), config)
             return run_locked(
                 args, config, mode, project, workspace, runtime
             )

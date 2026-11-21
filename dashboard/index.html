@@ -137,7 +137,7 @@ a { color: #83acff; }
         <h1>Dual Agent Control Center</h1>
         <p class="muted" id="project">Loading...</p>
     </div>
-    <div id="connection" class="muted">Connecting...</div>
+    <div id="connection" class="muted" role="status" aria-live="polite">正在连接...</div>
 </header>
 <section class="card" style="margin-bottom:20px">
   <h2>项目与角色设置</h2>
@@ -390,13 +390,15 @@ function renderChart(history) {
 async function refresh() {
 
     try {
+        text("connection", "正在同步项目状态...");
 
         const response = await fetch("/api/dashboard" + projectQuery(), {
             cache: "no-store"
         });
 
         if (!response.ok) {
-            throw new Error("HTTP " + response.status);
+            const error = await response.json().catch(() => ({}));
+            throw new Error(error.error?.message || "HTTP " + response.status);
         }
 
         const data = await response.json();
@@ -408,7 +410,7 @@ async function refresh() {
 
         text("project", "Project: " + data.project);
 
-        text("connection", "Dashboard connected");
+        text("connection", "已连接 · " + new Date().toLocaleTimeString());
         $("connection").className = "green";
 
         text("totalTokens", number(total.total_tokens));
@@ -477,7 +479,7 @@ async function refresh() {
     } catch (error) {
 
         text("connection",
-            "Connection error: " + error.message
+            "连接失败：" + error.message + "（3 秒后重试）"
         );
 
         $("connection").className = "orange";
@@ -540,7 +542,7 @@ refresh();
     const body = await response.json();
 
     if (!response.ok) {
-      throw new Error(body.error || "HTTP " + response.status);
+      throw new Error(body.error?.message || "HTTP " + response.status);
     }
 
     // 兼容状态数据直接返回或包装在 process 字段中
@@ -629,7 +631,7 @@ refresh();
     } catch (error) {
       lastStatus = null;
       updateButtons();
-      message("状态查询失败：" + error.message, true);
+      message("状态查询失败：" + error.message + "；将自动重试。", true);
     }
   }
 
@@ -686,7 +688,7 @@ refresh();
       const name = $("newProject").value;
       await json("/api/projects", post({name}));
       location.search = "?project=" + encodeURIComponent(name);
-    } catch (error) { $("settingsMessage").textContent = error.message; }
+    } catch (error) { $("settingsMessage").textContent = "创建失败：" + error.message; }
   });
   $("settingsForm").addEventListener("submit", async event => {
     event.preventDefault();
@@ -698,9 +700,9 @@ refresh();
       await json("/api/settings", post({project:selectedProject, revision, roles}));
       $("settingsMessage").textContent = "设置已保存；下次启动或恢复时生效。";
       await load();
-    } catch (error) { $("settingsMessage").textContent = error.message; }
+    } catch (error) { $("settingsMessage").textContent = "保存失败：" + error.message + "；如设置已更改，请刷新页面。"; }
   });
-  load().catch(error => $("settingsMessage").textContent = error.message);
+  load().catch(error => $("settingsMessage").textContent = "项目设置读取失败：" + error.message + "；请检查服务后刷新页面。");
 })();
 </script>
 </body>

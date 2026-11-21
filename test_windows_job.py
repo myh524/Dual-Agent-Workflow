@@ -13,6 +13,20 @@ SOURCE = Path(__file__).resolve().parent
 
 
 class WindowsJobTests(unittest.TestCase):
+    @staticmethod
+    def prepare_manager_fixture(root):
+        """Dummy orchestrators obey the managed launch lock/snapshot contract."""
+        config = root / "config"
+        config.mkdir()
+        (config / "config.json").write_text('{"mode":"mock","max_rounds":5}', encoding="utf-8")
+        main = root / "main.py"
+        prefix = ("import sys\n"
+                  f"sys.path.insert(0, {str(SOURCE)!r})\n"
+                  "from pathlib import Path\nfrom workflow_lock import WorkflowLock\n"
+                  "_launch_lock = WorkflowLock(Path(__file__).parent / 'runtime' / "
+                  "sys.argv[sys.argv.index('--project') + 1]).acquire()\n")
+        main.write_text(prefix + main.read_text(encoding="utf-8"), encoding="utf-8")
+
     def test_nested_job_assignment_for_managed_orchestrator(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -20,6 +34,7 @@ class WindowsJobTests(unittest.TestCase):
                 "from windows_job import WindowsJob\n"
                 "job = WindowsJob()\njob.assign_current()\n",
                 encoding="utf-8")
+            self.prepare_manager_fixture(root)
             env = os.environ.copy()
             env["PYTHONPATH"] = str(SOURCE)
             code = r'''
@@ -44,6 +59,7 @@ raise SystemExit(manager.processes['process_test_nested'].wait(timeout=10))
                 "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
                 "Path(__file__).parent.joinpath('grandchild.pid').write_text(str(p.pid))\n",
                 encoding="utf-8")
+            self.prepare_manager_fixture(root)
             sys.path.insert(0, str(SOURCE))
             from process_manager import ProcessManager
             manager = ProcessManager(root)
@@ -65,6 +81,7 @@ raise SystemExit(manager.processes['process_test_nested'].wait(timeout=10))
                 "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
                 "Path(__file__).parent.joinpath('grandchild.pid').write_text(str(p.pid))\n"
                 "time.sleep(30)\n", encoding="utf-8")
+            self.prepare_manager_fixture(root)
             owner_code = r'''
 import os, sys, time
 from pathlib import Path
@@ -103,6 +120,7 @@ os._exit(17)
                 "        raise SystemExit(0)\n"
                 "    time.sleep(.01)\n"
                 "raise SystemExit(3)\n", encoding="utf-8")
+            self.prepare_manager_fixture(root)
             sys.path.insert(0, str(SOURCE))
             from process_manager import ProcessManager
             manager = ProcessManager(root)
