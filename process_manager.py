@@ -7,7 +7,7 @@ import time
 
 from windows_job import WindowsJob, popen_in_job
 from workflow_lock import WorkflowLock, WorkflowLockedError
-from launch_safety import effective_config, require_codex_opt_in, validate_real_project, write_snapshot
+from launch_safety import effective_config, require_codex_opt_in, validate_real_project, validate_runtime_config, write_snapshot
 
 from pathlib import Path
 from datetime import datetime
@@ -150,6 +150,8 @@ class ProcessManager:
             state = self.read_state(project)
 
             if state:
+                if state.get("status") == "completed":
+                    raise RuntimeError("Completed project cannot be started again")
 
                 if state.get("phase") == "executing":
                     raise RuntimeError(
@@ -179,6 +181,7 @@ class ProcessManager:
 
             config = effective_config(self.root, project, mode, max_rounds)
             if mode == "codex":
+                validate_runtime_config(config)
                 validate_real_project(self.root, project, config)
 
             runtime.mkdir(

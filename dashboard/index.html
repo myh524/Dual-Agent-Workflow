@@ -158,6 +158,15 @@ a { color: #83acff; }
   </form>
   <p id="settingsSource" class="muted"></p><p id="settingsMessage" role="status"></p>
 </section>
+<section class="card" style="margin-bottom:20px">
+  <h2>真实工程 Dry Run 预检</h2>
+  <p class="muted">只检查文件、配置、进程和工作区；不会启动 Codex。真实运行在本版本仍被锁定。</p>
+  <button id="dryRunButton" type="button">运行预检</button>
+  <button id="authorizeButton" type="button" disabled>生成一次性授权</button>
+  <button id="revokeAuthorization" type="button">撤销授权</button>
+  <div id="preflightResults" role="status" style="margin-top:12px;white-space:pre-wrap"></div>
+  <p id="authStatus" class="muted"></p>
+</section>
 <section id="workflowControls" class="card" style="margin-bottom:20px">
   <h2>工作流控制中心</h2>
   <p class="muted">本阶段使用 Mock 模式验证，不消耗 Codex 额度。</p>
@@ -643,6 +652,7 @@ refresh();
 <script>
 (() => {
   let revision = "";
+  let dryRunFingerprint = null;
   for (const id of ["reviewerEffort", "executorEffort"]) {
     for (const value of ["minimal", "low", "medium", "high", "xhigh"]) {
       const option = document.createElement("option");
@@ -678,6 +688,8 @@ refresh();
       $(role + "Effort").value = settings.roles[role].reasoning_effort || "medium";
     }
     $("settingsSource").textContent = settings.source + "；更改在下次启动或恢复时生效。";
+    const authorization = await json("/api/authorization" + projectQuery());
+    $("authStatus").textContent = "授权状态：" + authorization.status + "；真实启动仍被锁定。";
   }
   $("projectSelect").addEventListener("change", () => {
     location.search = "?project=" + encodeURIComponent($("projectSelect").value);
@@ -699,10 +711,43 @@ refresh();
     try {
       await json("/api/settings", post({project:selectedProject, revision, roles}));
       $("settingsMessage").textContent = "设置已保存；下次启动或恢复时生效。";
+      dryRunFingerprint = null;
+      $("authorizeButton").disabled = true;
+      $("preflightResults").textContent = "设置已变化，请重新预检。";
       await load();
     } catch (error) { $("settingsMessage").textContent = "保存失败：" + error.message + "；如设置已更改，请刷新页面。"; }
   });
   load().catch(error => $("settingsMessage").textContent = "项目设置读取失败：" + error.message + "；请检查服务后刷新页面。");
+  $("dryRunButton").addEventListener("click", async () => {
+    dryRunFingerprint = null;
+    $("authorizeButton").disabled = true;
+    $("preflightResults").textContent = "正在预检...";
+    try {
+      const result = await json("/api/dry-run" + projectQuery());
+      $("preflightResults").textContent = result.checks.map(x =>
+        (x.ok ? "✓ " : "✗ ") + x.name + "：" + x.message).join("\n") +
+        (result.ready ? "\n预检通过；真实启动仍被锁定。" : "\n预检未通过。");
+      dryRunFingerprint = result.ready ? result.fingerprint : null;
+      $("authorizeButton").disabled = !dryRunFingerprint;
+    } catch (error) {
+      $("preflightResults").textContent = "预检失败：" + error.message;
+    }
+  });
+  $("authorizeButton").addEventListener("click", async () => {
+    if (!dryRunFingerprint || !window.confirm("为当前工程和配置生成一次性授权？这不会启动 Codex。")) return;
+    try {
+      const result = await json("/api/authorization", post({project:selectedProject, fingerprint:dryRunFingerprint}));
+      $("authStatus").textContent = "授权已签发；令牌仅显示一次：" + result.token + "。真实启动仍被锁定。";
+      dryRunFingerprint = null;
+      $("authorizeButton").disabled = true;
+    } catch (error) { $("authStatus").textContent = "授权失败：" + error.message; }
+  });
+  $("revokeAuthorization").addEventListener("click", async () => {
+    try {
+      const result = await json("/api/authorization/revoke", post({project:selectedProject}));
+      $("authStatus").textContent = "授权状态：" + result.status + "；真实启动仍被锁定。";
+    } catch (error) { $("authStatus").textContent = "撤销失败：" + error.message; }
+  });
 })();
 </script>
 </body>

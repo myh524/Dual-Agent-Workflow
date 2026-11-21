@@ -1,6 +1,6 @@
 # V1.2.3.4 真实工程接入前安全加固
 
-使用 `python run_mock_tests.py` 运行完整回归。该入口在测试及其子进程中设置 `DUAL_AGENT_TEST_MODE=mock-only`，即使另设真实模式许可也会拒绝 Codex。`ProcessManager`、命令行入口和 `CodexRunner` 三处执行相同保护。真实模式现在默认关闭；以后如要人工启用，须在可信本机显式设置 `DUAL_AGENT_ALLOW_CODEX=1`，并明确指定 `--mode codex`。本阶段不执行这一步。
+使用 `python run_mock_tests.py` 运行完整回归。该入口在测试及其子进程中设置 `DUAL_AGENT_TEST_MODE=mock-only`。V1.2.4 在 `ProcessManager`、命令行入口和 `CodexRunner` 三处硬性关闭真实模式；即使设置 `DUAL_AGENT_ALLOW_CODEX=1` 也无法启动。未来首次真实模型调用需另行实现授权消费并取得用户明确许可。
 
 多个 Dashboard 共用 `config/settings_control/workflow.lock`。受管理启动取得此锁，读取项目设置、做启动检查、写入快照、创建子进程，直到子进程取得项目工作流锁或退出才释放；直接命令行启动在整个运行期间持锁。设置保存也取得此锁，并检查所有项目工作流锁。因此另一个 Dashboard 无法在启动窗口内保存配置。并发启动或保存收到 409 后可稍后重试。
 

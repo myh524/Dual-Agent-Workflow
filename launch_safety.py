@@ -11,9 +11,8 @@ LAUNCH_ID = re.compile(r"[0-9]{8}_[0-9]{6}_[0-9]{6}\Z")
 
 
 def require_codex_opt_in(mode):
-    if mode == "codex" and (os.environ.get("DUAL_AGENT_TEST_MODE") == "mock-only" or
-                            os.environ.get("DUAL_AGENT_ALLOW_CODEX") != "1"):
-        raise RuntimeError("Real Codex is disabled; explicit local opt-in is required")
+    if mode == "codex":
+        raise RuntimeError("Real Codex is disabled in V1.2.4 pending explicit user authorization")
 
 
 def _safe_file(root, relative, label):
@@ -70,6 +69,21 @@ def validate_real_project(root, project, config):
                 raise RuntimeError(f"Invalid {role} schema")
         except json.JSONDecodeError as exc:
             raise RuntimeError(f"Invalid {role} schema") from exc
+
+
+def validate_runtime_config(config):
+    for name, minimum, maximum in (("max_rounds", 1, 100),
+                                   ("max_revisions_per_task", 0, 20),
+                                   ("agent_timeout_seconds", 30, 7200),
+                                   ("max_network_retries", 0, 10)):
+        value = config.get(name)
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise RuntimeError(f"Invalid {name}")
+    for name in ("stop_on_usage_limit", "pause_on_human_approval"):
+        if config.get(name) is not True:
+            raise RuntimeError(f"{name} must be enabled")
+    if config.get("auto_purchase_credits") is not False:
+        raise RuntimeError("auto_purchase_credits must be disabled")
 
 
 def effective_config(root, project, mode, max_rounds):

@@ -11,7 +11,7 @@ from codex_runner import CodexRunner
 from state_manager import StateManager
 from orchestrator import Orchestrator
 from workflow_lock import WorkflowLock, WorkflowLockedError
-from launch_safety import effective_config, load_snapshot, require_codex_opt_in, validate_real_project, write_snapshot
+from launch_safety import effective_config, load_snapshot, require_codex_opt_in, validate_real_project, validate_runtime_config, write_snapshot
 
 
 ROOT = Path(__file__).resolve().parent
@@ -130,6 +130,7 @@ def _main():
 
     if mode == "codex":
         try:
+            validate_runtime_config(config)
             validate_real_project(ROOT, project, config)
         except RuntimeError as exc:
             print(exc)
@@ -164,6 +165,12 @@ def _main():
 
     try:
         with WorkflowLock(runtime):
+            state_file = runtime / "state.json"
+            if state_file.is_file():
+                saved = json.loads(state_file.read_text(encoding="utf-8-sig"))
+                if saved.get("status") == "completed":
+                    print("Completed project cannot be started again")
+                    return 1
             if not args.status and not args.launch_id:
                 write_snapshot(ROOT, project, datetime.now().strftime("%Y%m%d_%H%M%S_%f"), config)
             return run_locked(

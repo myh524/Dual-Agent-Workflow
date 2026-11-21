@@ -11,6 +11,8 @@ from process_manager import ProcessManager
 from project_store import catalog, create_project, read_settings, save_settings, validate_name
 from usage_tracker import UsageTracker
 from workflow_lock import WorkflowLock, WorkflowLockedError
+from preflight import dry_run
+from run_authorization import issue, inspect as inspect_authorization, revoke, invalidate
 
 ROOT = Path(__file__).resolve().parent
 PROJECT_RE = re.compile(r"[A-Za-z0-9_-]+\Z")
@@ -167,12 +169,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_json({"projects": catalog(self.server.root), "selected": self.server.project})
             elif path == "/api/settings":
                 self.send_json(read_settings(self.server.root, self.selected_project()))
+            elif path == "/api/dry-run":
+                project = self.selected_project()
+                with WorkflowLock(self.server.root / "config" / "settings_control"):
+                    result = dry_run(self.server.root, project, self.server.manager)
+                self.send_json(result)
+            elif path == "/api/authorization":
+                self.send_json(inspect_authorization(self.server.root, self.selected_project(), self.server.manager))
             else:
                 self.error_json(404, "not_found", "Unknown route")
         except FileNotFoundError:
             self.error_json(404, "not_found", "Unknown project")
         except ValueError as exc:
             self.error_json(400, "bad_request", str(exc))
+        except WorkflowLockedError:
+            self.error_json(409, "conflict", "A launch or settings change is in progress")
         except (OSError, KeyError, json.JSONDecodeError):
             self.error_json(500, "internal_error", "Could not read project data")
 
@@ -180,7 +191,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self.local_request(mutation=True):
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/start", "/api/resume", "/api/pause", "/api/stop", "/api/projects", "/api/settings"}:
+        if path not in {"/api/start", "/api/resume", "/api/pause", "/api/stop", "/api/projects", "/api/settings", "/api/authorization", "/api/authorization/revoke"}:
             self.error_json(404, "not_found", "Unknown route")
             return
         if path == "/api/stop":
@@ -193,6 +204,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     raise ValueError("Only name is accepted")
                 self.send_json(create_project(self.server.root, data["name"]), 201)
                 return
+            if path == "/api/authorization":
+                if set(data) != {"project", "fingerprint"}:
+                    raise ValueError("Project and Dry Run fingerprint are required")
+                project = validate_name(data["project"])
+                self.send_json(issue(self.server.root, project, data["fingerprint"], self.server.manager), 201)
+                return
+            if path == "/api/authorization/revoke":
+                if set(data) != {"project"}:
+                    raise ValueError("Only project is accepted")
+                self.send_json(revoke(self.server.root, validate_name(data["project"])))
+                return
             if path == "/api/settings":
                 if set(data) != {"project", "revision", "roles"}:
                     raise ValueError("Project, revision and roles are required")
@@ -203,6 +225,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     with WorkflowLock(self.server.root / "config" / "settings_control"):
                         self.settings_idle()
                         result = save_settings(self.server.root, project, data["roles"], data["revision"])
+                        invalidate(self.server.root, project)
                 self.send_json(result)
                 return
             project = validate_name(data.pop("project", self.server.project))
