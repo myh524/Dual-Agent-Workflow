@@ -139,6 +139,65 @@ a { color: #83acff; }
     </div>
     <div id="connection" class="muted">Connecting...</div>
 </header>
+<section class="card" style="margin-bottom:20px">
+  <h2>项目与角色设置</h2>
+  <label>选择项目 <select id="projectSelect"></select></label>
+  <form id="createProject" style="margin:12px 0">
+    <label>新项目名称 <input id="newProject" required pattern="[A-Za-z0-9_-]{1,64}" maxlength="64" placeholder="process_test_my_project"></label>
+    <button type="submit">创建空项目</button>
+  </form>
+  <p class="muted">Mock 项目名使用 mock_demo 或 process_test_ 前缀；新建项目不含任务内容。真实项目需在本机补齐 objective.md 和 master_plan.md。</p>
+  <form id="settingsForm">
+    <div class="agents">
+      <fieldset><legend>Reviewer</legend><label>模型 <input id="reviewerInput" required maxlength="80"></label>
+        <label>推理级别 <select id="reviewerEffort"></select></label></fieldset>
+      <fieldset><legend>Executor</legend><label>模型 <input id="executorInput" required maxlength="80"></label>
+        <label>推理级别 <select id="executorEffort"></select></label></fieldset>
+    </div>
+    <button type="submit">保存项目设置</button>
+  </form>
+  <p id="settingsSource" class="muted"></p><p id="settingsMessage" role="status"></p>
+</section>
+<section id="workflowControls" class="card" style="margin-bottom:20px">
+  <h2>工作流控制中心</h2>
+  <p class="muted">本阶段使用 Mock 模式验证，不消耗 Codex 额度。</p>
+
+  <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:16px 0">
+    <button id="controlStart" type="button">启动慢速 Mock（每阶段 5 秒）</button>
+    <button id="controlPause" type="button">请求暂停</button>
+    <button id="controlResume" type="button">恢复运行</button>
+  </div>
+
+  <p>实际进程：<strong id="controlRunning">正在读取...</strong></p>
+  <p>保存状态：<strong id="controlSaved">-</strong></p>
+  <p>当前阶段：<strong id="controlPhase">-</strong></p>
+  <p>进程 PID：<strong id="controlPid">-</strong></p>
+  <p>暂停请求：<strong id="controlPauseFlag">-</strong></p>
+
+  <div id="controlMessage" role="status"
+       style="padding:12px;border-radius:8px;background:#10141d">
+    正在连接后端...
+  </div>
+</section>
+
+<style>
+#workflowControls button {
+  background:#345fa8;
+  color:white;
+  border:0;
+  border-radius:8px;
+  padding:12px 18px;
+  font-weight:600;
+  cursor:pointer;
+}
+#workflowControls button:hover:not(:disabled) {
+  background:#477bc9;
+}
+#workflowControls button:disabled {
+  opacity:.4;
+  cursor:not-allowed;
+}
+</style>
 
 <div class="grid">
     <div class="card">
@@ -240,6 +299,8 @@ a { color: #83acff; }
 <script>
 
 const $ = id => document.getElementById(id);
+let selectedProject = new URLSearchParams(location.search).get("project") || "";
+const projectQuery = () => selectedProject ? "?project=" + encodeURIComponent(selectedProject) : "";
 
 function number(value) {
     return Number(value || 0).toLocaleString();
@@ -330,7 +391,7 @@ async function refresh() {
 
     try {
 
-        const response = await fetch("/api/dashboard", {
+        const response = await fetch("/api/dashboard" + projectQuery(), {
             cache: "no-store"
         });
 
@@ -427,6 +488,220 @@ async function refresh() {
 
 refresh();
 
+</script>
+<script>
+(() => {
+  "use strict";
+
+  const el = id => document.getElementById(id);
+  const buttons = [
+    "controlStart", "controlPause", "controlResume"
+  ];
+
+  let busy = false;
+  let lastStatus = null;
+
+  function message(text, error = false) {
+    const node = el("controlMessage");
+    node.textContent = text;
+    node.style.color = error ? "#fca5a5" : "#a7f3d0";
+  }
+
+  function updateButtons() {
+    if (!lastStatus) {
+      buttons.forEach(id => el(id).disabled = true);
+      return;
+    }
+
+    const s = lastStatus;
+    const running = s.managed_running === true;
+    const status = s.saved_status || "not_started";
+    const phase = s.phase || "";
+
+    el("controlStart").disabled =
+      busy || running || status !== "not_started" ||
+      !(selectedProject === "mock_demo" || selectedProject.startsWith("process_test_"));
+
+    el("controlPause").disabled =
+      busy || !running || s.pause_requested === true;
+
+    el("controlResume").disabled =
+      busy || running ||
+      !(selectedProject === "mock_demo" || selectedProject.startsWith("process_test_")) ||
+      phase === "executing" ||
+      !["paused", "usage_limit"].includes(status);
+  }
+
+  async function getStatus() {
+    const response = await fetch("/api/status" + projectQuery(), {
+      cache: "no-store"
+    });
+
+    const body = await response.json();
+
+    if (!response.ok) {
+      throw new Error(body.error || "HTTP " + response.status);
+    }
+
+    // 兼容状态数据直接返回或包装在 process 字段中
+    const s = body.process || body;
+    lastStatus = s;
+
+    el("controlRunning").textContent =
+      s.managed_running ? "运行中" : "未运行";
+
+    el("controlSaved").textContent =
+      s.saved_status || "未知";
+
+    el("controlPhase").textContent = s.phase || "-";
+    el("controlPid").textContent = s.pid ?? "-";
+    el("controlPauseFlag").textContent =
+      s.pause_requested ? "已请求" : "无";
+
+    updateButtons();
+  }
+
+  async function sendCommand(action, payload = {}) {
+    if (busy) return;
+
+    busy = true;
+    updateButtons();
+    message("命令发送中...");
+
+    try {
+      const response = await fetch("/api/" + action, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({...payload, project: selectedProject})
+      });
+
+      const body = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          body.error?.message ||
+          body.message ||
+          body.detail ||
+          "HTTP " + response.status
+        );
+      }
+
+      message(
+        action + " 请求已接收（HTTP " +
+        response.status +
+        "），请查看实际进程和保存状态。"
+      );
+
+      await getStatus();
+    } catch (error) {
+      message("操作失败：" + error.message, true);
+    } finally {
+      busy = false;
+      updateButtons();
+    }
+  }
+
+  el("controlStart").addEventListener("click", () => {
+    sendCommand("start", {
+      mode: "mock",
+      max_rounds: 5,
+      mock_delay_seconds: 5
+    });
+  });
+
+  el("controlPause").addEventListener("click", () => {
+    sendCommand("pause");
+  });
+
+  el("controlResume").addEventListener("click", () => {
+    sendCommand("resume", {
+      mode: "mock",
+      max_rounds: 5,
+      mock_delay_seconds: 5
+    });
+  });
+
+  async function poll() {
+    try {
+      await getStatus();
+    } catch (error) {
+      lastStatus = null;
+      updateButtons();
+      message("状态查询失败：" + error.message, true);
+    }
+  }
+
+  updateButtons();
+  poll();
+  setInterval(poll, 2000);
+})();
+</script>
+<script>
+(() => {
+  let revision = "";
+  for (const id of ["reviewerEffort", "executorEffort"]) {
+    for (const value of ["minimal", "low", "medium", "high", "xhigh"]) {
+      const option = document.createElement("option");
+      option.value = option.textContent = value;
+      $(id).append(option);
+    }
+  }
+  async function json(url, options) {
+    const response = await fetch(url, options);
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error?.message || "HTTP " + response.status);
+    return body;
+  }
+  function post(body) {
+    return {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)};
+  }
+  async function load() {
+    const data = await json("/api/projects");
+    const names = data.projects;
+    if (!selectedProject || !names.includes(selectedProject)) selectedProject = data.selected;
+    const select = $("projectSelect");
+    select.replaceChildren();
+    for (const name of [...new Set([...names, selectedProject])]) {
+      const option = document.createElement("option");
+      option.value = option.textContent = name;
+      select.append(option);
+    }
+    select.value = selectedProject;
+    const settings = await json("/api/settings" + projectQuery());
+    revision = settings.revision;
+    for (const role of ["reviewer", "executor"]) {
+      $(role + "Input").value = settings.roles[role].model || "";
+      $(role + "Effort").value = settings.roles[role].reasoning_effort || "medium";
+    }
+    $("settingsSource").textContent = settings.source + "；更改在下次启动或恢复时生效。";
+  }
+  $("projectSelect").addEventListener("change", () => {
+    location.search = "?project=" + encodeURIComponent($("projectSelect").value);
+  });
+  $("createProject").addEventListener("submit", async event => {
+    event.preventDefault();
+    try {
+      const name = $("newProject").value;
+      await json("/api/projects", post({name}));
+      location.search = "?project=" + encodeURIComponent(name);
+    } catch (error) { $("settingsMessage").textContent = error.message; }
+  });
+  $("settingsForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const roles = {};
+    for (const role of ["reviewer", "executor"]) {
+      roles[role] = {model: $(role + "Input").value, reasoning_effort: $(role + "Effort").value};
+    }
+    try {
+      await json("/api/settings", post({project:selectedProject, revision, roles}));
+      $("settingsMessage").textContent = "设置已保存；下次启动或恢复时生效。";
+      await load();
+    } catch (error) { $("settingsMessage").textContent = error.message; }
+  });
+  load().catch(error => $("settingsMessage").textContent = error.message);
+})();
 </script>
 </body>
 </html>

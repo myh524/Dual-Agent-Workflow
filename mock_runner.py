@@ -1,9 +1,11 @@
 from pathlib import Path
+import time
 
 
 class MockRunner:
 
-    def __init__(self, workspace):
+    def __init__(self, workspace, delay_seconds=0):
+        self.delay_seconds = delay_seconds
         self.workspace = Path(workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
 
@@ -27,6 +29,8 @@ class MockRunner:
         }
 
     def reviewer(self, state):
+        if self.delay_seconds:
+            time.sleep(self.delay_seconds)
 
         report = state.get("latest_report")
 
@@ -144,6 +148,8 @@ class MockRunner:
         return result
 
     def executor(self, task, state):
+        if self.delay_seconds:
+            time.sleep(self.delay_seconds)
 
         task_id = task["task_id"]
 

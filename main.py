@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from codex_runner import CodexRunner
 from state_manager import StateManager
 from orchestrator import Orchestrator
 from workflow_lock import WorkflowLock, WorkflowLockedError
+from project_store import read_settings
 
 
 ROOT = Path(__file__).resolve().parent
@@ -46,6 +48,8 @@ def main():
         default=None
     )
 
+    parser.add_argument("--mock-delay-seconds", type=float, default=0)
+
     args = parser.parse_args()
 
     config = json.loads(
@@ -60,6 +64,8 @@ def main():
         "mock_demo" if mode == "mock"
         else "codex_demo"
     )
+    for role, values in read_settings(ROOT, project)["roles"].items():
+        config.setdefault(role, {}).update(values)
 
     is_mock_project = (
         project == "mock_demo"
@@ -94,6 +100,11 @@ def main():
 
         config["max_rounds"] = args.max_rounds
 
+    if (not math.isfinite(args.mock_delay_seconds) or
+            not 0 <= args.mock_delay_seconds <= 30 or
+            (mode != "mock" and args.mock_delay_seconds != 0)):
+        parser.error("mock-delay-seconds requires Mock mode and a value from 0 to 30")
+
     workspace = ROOT / "workspace" / project
     runtime = ROOT / "runtime" / project
     metadata = ROOT / "projects" / project
@@ -102,9 +113,10 @@ def main():
 
         for name in ["objective.md", "master_plan.md"]:
 
-            if not (metadata / name).is_file():
+            path = metadata / name
+            if not path.is_file() or not path.read_text(encoding="utf-8-sig").strip():
 
-                print(f"Missing project file: {name}")
+                print(f"Missing or empty project file: {name}")
                 return 1
 
     print("=" * 55)
@@ -190,7 +202,7 @@ def run_locked(args, config, mode, project, workspace, runtime):
 
     if mode == "mock":
 
-        runner = MockRunner(workspace)
+        runner = MockRunner(workspace, delay_seconds=args.mock_delay_seconds)
 
     else:
 

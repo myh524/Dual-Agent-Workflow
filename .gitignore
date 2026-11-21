@@ -42,3 +42,5 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+/config/project_overrides/
+/config/settings_control/

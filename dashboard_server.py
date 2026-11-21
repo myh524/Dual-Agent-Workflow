@@ -1,13 +1,16 @@
 """Loopback dashboard and single-project HTTP control API."""
 import argparse
 import json
+import math
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 from process_manager import ProcessManager
+from project_store import catalog, create_project, read_settings, save_settings, validate_name
 from usage_tracker import UsageTracker
+from workflow_lock import WorkflowLock, WorkflowLockedError
 
 ROOT = Path(__file__).resolve().parent
 PROJECT_RE = re.compile(r"[A-Za-z0-9_-]+\Z")
@@ -48,20 +51,50 @@ def read_events(path):
 
 def build_dashboard(project, root=ROOT):
     runtime = root / "runtime" / validate_project(project)
-    config = read_json(root / "config" / "config.json", {})
-    public_config = {
-        role: {name: config.get(role, {}).get(name)
-               for name in ("model", "reasoning_effort")}
-        for role in ("reviewer", "executor")
-    }
+    public_config = read_settings(root, project)["roles"]
+    state = read_json(runtime / "state.json", {})
+    public_state = {key: state.get(key) for key in
+                    ("status", "phase", "round", "updated_at", "reviewer_thread_id", "executor_thread_id")}
+    public_state["current_task"] = {"task_id": (state.get("current_task") or {}).get("task_id")}
+    public_state["latest_review"] = {"decision": (state.get("latest_review") or {}).get("decision")}
+    public_state["latest_report"] = {"status": (state.get("latest_report") or {}).get("status")}
     return {"project": project,
-            "state": redact(read_json(runtime / "state.json", {})),
+            "state": public_state,
             "config": public_config,
             "usage": UsageTracker(runtime).collect(),
-            "events": read_events(runtime / "events.jsonl")}
+            "events": safe_events(runtime / "events.jsonl")}
+
+
+def safe_events(path):
+    return [{"timestamp": event.get("timestamp"), "event": event.get("event"), "data": {}}
+            for event in read_events(path)]
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
+    def selected_project(self):
+        values = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        if set(values) - {"project"} or len(values.get("project", [])) > 1:
+            raise ValueError("Invalid query")
+        project = validate_name(values["project"][0]) if "project" in values else self.server.project
+        if project != self.server.project and project not in catalog(self.server.root):
+            raise FileNotFoundError("Unknown project")
+        return project
+
+    def settings_idle(self):
+        manager = self.server.manager
+        for process in getattr(manager, "processes", {}).values():
+            if process.poll() is None:
+                raise RuntimeError("Settings cannot change while a managed project is running")
+        runtime = self.server.root / "runtime"
+        if runtime.is_dir():
+            for item in runtime.iterdir():
+                if item.is_dir() and not item.is_symlink() and PROJECT_RE.fullmatch(item.name):
+                    try:
+                        with WorkflowLock(item):
+                            pass
+                    except WorkflowLockedError as exc:
+                        raise RuntimeError("Settings cannot change while a workflow is running") from exc
+
     def send_bytes(self, body, content_type, status=200):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -122,23 +155,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif path == "/api/health":
                 self.send_json({"status": "ok"})
             elif path == "/api/status":
-                self.send_json(self.server.manager.status(self.server.project))
+                self.send_json(self.server.manager.status(self.selected_project()))
             elif path == "/api/logs":
-                runtime = self.server.manager.runtime_dir(self.server.project)
-                self.send_json({"project": self.server.project,
-                                "events": read_events(runtime / "events.jsonl")})
+                project = self.selected_project()
+                runtime = self.server.manager.runtime_dir(project)
+                self.send_json({"project": project,
+                                "events": safe_events(runtime / "events.jsonl")})
             elif path == "/api/dashboard":
-                self.send_json(build_dashboard(self.server.project, self.server.root))
+                self.send_json(build_dashboard(self.selected_project(), self.server.root))
+            elif path == "/api/projects":
+                self.send_json({"projects": catalog(self.server.root), "selected": self.server.project})
+            elif path == "/api/settings":
+                self.send_json(read_settings(self.server.root, self.selected_project()))
             else:
                 self.error_json(404, "not_found", "Unknown route")
-        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+        except FileNotFoundError:
+            self.error_json(404, "not_found", "Unknown project")
+        except ValueError as exc:
+            self.error_json(400, "bad_request", str(exc))
+        except (OSError, KeyError, json.JSONDecodeError):
             self.error_json(500, "internal_error", "Could not read project data")
 
     def do_POST(self):
         if not self.local_request(mutation=True):
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/start", "/api/resume", "/api/pause", "/api/stop"}:
+        if path not in {"/api/start", "/api/resume", "/api/pause", "/api/stop", "/api/projects", "/api/settings"}:
             self.error_json(404, "not_found", "Unknown route")
             return
         if path == "/api/stop":
@@ -146,12 +188,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         try:
             data = self.request_body()
+            if path == "/api/projects":
+                if set(data) != {"name"}:
+                    raise ValueError("Only name is accepted")
+                self.send_json(create_project(self.server.root, data["name"]), 201)
+                return
+            if path == "/api/settings":
+                if set(data) != {"project", "revision", "roles"}:
+                    raise ValueError("Project, revision and roles are required")
+                project = validate_name(data["project"])
+                if not isinstance(data["revision"], str):
+                    raise ValueError("Invalid revision")
+                with self.server.manager.lock:
+                    with WorkflowLock(self.server.root / "config" / "settings_control"):
+                        self.settings_idle()
+                        result = save_settings(self.server.root, project, data["roles"], data["revision"])
+                self.send_json(result)
+                return
+            project = validate_name(data.pop("project", self.server.project))
+            if project != self.server.project and project not in catalog(self.server.root):
+                raise FileNotFoundError("Unknown project")
             if path == "/api/pause":
                 if data:
                     raise ValueError("Pause does not accept parameters")
-                result = self.server.manager.request_pause(self.server.project)
+                result = self.server.manager.request_pause(project)
             else:
-                if set(data) - {"mode", "max_rounds"}:
+                if set(data) - {"mode", "max_rounds", "mock_delay_seconds"}:
                     raise ValueError("Unknown parameter")
                 mode = data.get("mode")
                 if mode not in {"mock", "codex"}:
@@ -159,13 +221,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 rounds = data.get("max_rounds", 10)
                 if type(rounds) is not int or not 1 <= rounds <= 100:
                     raise ValueError("max_rounds must be an integer from 1 to 100")
+                delay = data.get("mock_delay_seconds", 0)
+                if (type(delay) not in (int, float) or not math.isfinite(delay) or
+                        not 0 <= delay <= 30 or (mode != "mock" and delay != 0)):
+                    raise ValueError("mock_delay_seconds requires Mock mode and a number from 0 to 30")
+                options = {"mock_delay_seconds": delay} if "mock_delay_seconds" in data else {}
                 result = self.server.manager.start(
-                    self.server.project, mode=mode, max_rounds=rounds,
-                    resume=path == "/api/resume")
+                    project, mode=mode, max_rounds=rounds,
+                    resume=path == "/api/resume", **options)
                 result = {"project": result["project"], "pid": result["pid"]}
             self.send_json(result, 202)
         except ValueError as exc:
             self.error_json(400, "bad_request", str(exc))
+        except FileNotFoundError:
+            self.error_json(404, "not_found", "Unknown project")
+        except FileExistsError:
+            self.error_json(409, "conflict", "Project already exists")
+        except WorkflowLockedError:
+            self.error_json(409, "conflict", "Settings are being updated")
         except RuntimeError as exc:
             self.error_json(409, "conflict", str(exc))
         except OSError:

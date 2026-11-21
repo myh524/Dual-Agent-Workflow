@@ -1,4 +1,5 @@
 import json
+import math
 import sys
 import subprocess
 import threading
@@ -86,7 +87,8 @@ class ProcessManager:
         project,
         mode="codex",
         max_rounds=10,
-        resume=False
+        resume=False,
+        mock_delay_seconds=0
     ):
 
         with self.lock:
@@ -101,6 +103,18 @@ class ProcessManager:
                 raise ValueError(
                     "max_rounds must be between 1 and 100"
                 )
+
+            if (type(mock_delay_seconds) not in (int, float) or
+                    not math.isfinite(mock_delay_seconds) or
+                    not 0 <= mock_delay_seconds <= 30 or
+                    (mode != "mock" and mock_delay_seconds != 0)):
+                raise ValueError("mock_delay_seconds requires Mock mode and a number from 0 to 30")
+
+            mock_project = project == "mock_demo" or project.startswith("process_test_")
+            if mode == "mock" and not mock_project:
+                raise ValueError("Mock mode requires mock_demo or process_test_* project")
+            if mode == "codex" and mock_project:
+                raise ValueError("Codex mode requires a separate project")
 
             current = self.status(project)
 
@@ -160,9 +174,10 @@ class ProcessManager:
                     "master_plan.md"
                 ):
 
-                    if not (metadata / name).is_file():
+                    path = metadata / name
+                    if not path.is_file() or not path.read_text(encoding="utf-8-sig").strip():
                         raise RuntimeError(
-                            f"Missing project file: {name}"
+                            f"Missing or empty project file: {name}"
                         )
 
             runtime.mkdir(
@@ -181,6 +196,8 @@ class ProcessManager:
 
             if resume:
                 command.append("--resume")
+            if mock_delay_seconds:
+                command.extend(("--mock-delay-seconds", str(mock_delay_seconds)))
 
             timestamp = datetime.now().strftime(
                 "%Y%m%d_%H%M%S_%f"
@@ -241,6 +258,9 @@ class ProcessManager:
                 self.runtime_dir(project)
                 / "pause.request"
             )
+
+            if path.exists():
+                raise RuntimeError("Pause already requested")
 
             path.write_text(
                 datetime.now().isoformat(),
