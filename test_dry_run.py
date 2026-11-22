@@ -133,6 +133,33 @@ class DryRunTests(unittest.TestCase):
             server.server_close()
             thread.join()
 
+    def test_http_rounds_are_bound_through_preflight_and_issue(self):
+        manager = ProcessManager(self.root)
+        server = create_server("real_one", 0, root=self.root, manager=manager)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def request(method, path, body=None):
+                connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+                connection.request(method, path, json.dumps(body) if body is not None else None,
+                                   {"Content-Type": "application/json"} if body is not None else {})
+                response = connection.getresponse()
+                result = response.status, json.loads(response.read())
+                connection.close()
+                return result
+            status, report = request("GET", "/api/dry-run?project=real_one&max_rounds=3")
+            self.assertEqual(status, 200)
+            self.assertEqual(report["max_rounds"], 3)
+            status, grant = request("POST", "/api/authorization", {
+                "project": "real_one", "fingerprint": report["fingerprint"], "max_rounds": 3})
+            self.assertEqual(status, 201, grant)
+            self.assertEqual(grant["max_rounds"], 3)
+            self.assertEqual(request("GET", "/api/authorization?project=real_one")[1]["max_rounds"], 3)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
     def test_authorization_bound_to_files_and_one_time(self):
         manager = ProcessManager(self.root)
         fingerprint = dry_run(self.root, "real_one", manager)["fingerprint"]
@@ -164,6 +191,47 @@ class DryRunTests(unittest.TestCase):
         with patch("run_authorization.time.time", return_value=time.time() + 5):
             self.assertEqual(inspect(self.root, "real_one", manager)["status"], "expired")
 
+    def test_authorization_matches_requested_rounds(self):
+        manager = ProcessManager(self.root)
+
+        report3 = dry_run(
+            self.root, "real_one", manager, max_rounds=3
+        )
+        report10 = dry_run(
+            self.root, "real_one", manager, max_rounds=10
+        )
+
+        self.assertTrue(report3["ready"])
+        self.assertTrue(report10["ready"])
+        self.assertNotEqual(
+            report3["fingerprint"], report10["fingerprint"]
+        )
+
+        grant = issue(
+            self.root,
+            "real_one",
+            report3["fingerprint"],
+            manager,
+            max_rounds=3
+        )
+
+        self.assertFalse(
+            grant.get("real_launch_enabled", False)
+        )
+
+        with self.assertRaises(RuntimeError):
+            consume(
+                self.root, "real_one", grant["token"],
+                manager, max_rounds=10
+            )
+
+        self.assertTrue(
+            consume(
+                self.root, "real_one", grant["token"],
+                manager, max_rounds=3
+            )
+        )
+
     def test_parallel_token_consumption_has_one_winner(self):
         manager = ProcessManager(self.root)
         fingerprint = dry_run(self.root, "real_one", manager)["fingerprint"]
@@ -184,6 +252,30 @@ class DryRunTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "disabled"):
                 manager.start("real_one", mode="codex")
             spawn.assert_not_called()
+
+    def test_real_start_requires_authorization_and_preserves_token_on_bad_rounds(self):
+        manager = ProcessManager(self.root)
+        report = dry_run(self.root, "real_one", manager, max_rounds=3)
+        grant = issue(self.root, "real_one", report["fingerprint"], manager, max_rounds=3)
+        with patch("process_manager.popen_in_job") as spawn:
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                manager.start("real_one", mode="codex", max_rounds=10,
+                              authorization_token=grant["token"])
+            spawn.assert_not_called()
+        self.assertEqual(inspect(self.root, "real_one", manager)["status"], "active")
+
+    def test_hard_lock_preserves_authorization_without_spawning(self):
+        manager = ProcessManager(self.root)
+        report = dry_run(self.root, "real_one", manager, max_rounds=3)
+        grant = issue(self.root, "real_one", report["fingerprint"], manager, max_rounds=3)
+        with patch("process_manager.popen_in_job") as spawn:
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                manager.start("real_one", mode="codex", max_rounds=3,
+                              authorization_token=grant["token"])
+            spawn.assert_not_called()
+        self.assertEqual(inspect(self.root, "real_one", manager)["status"], "active")
+        audit = (self.root / "runtime/real_one/authorization_audit.jsonl").read_text()
+        self.assertNotIn("launch_failed", audit)
 
 
 if __name__ == "__main__":

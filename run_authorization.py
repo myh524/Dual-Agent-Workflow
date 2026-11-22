@@ -46,13 +46,17 @@ def _write(root, project, data):
             os.unlink(temporary)
 
 
-def _audit(root, project, event, fingerprint):
+def _audit(root, project, event, fingerprint, launch_id=None, reason=None):
     _, audit = _paths(root, project)
     audit.parent.mkdir(parents=True, exist_ok=True)
     with audit.open("a", encoding="utf-8") as file:
-        file.write(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(),
-                               "event": event, "project": project,
-                               "fingerprint": fingerprint}, ensure_ascii=False) + "\n")
+        entry = {"timestamp": datetime.now(timezone.utc).isoformat(),
+                 "event": event, "project": project, "fingerprint": fingerprint}
+        if launch_id is not None:
+            entry["launch_id"] = launch_id
+        if reason is not None:
+            entry["reason"] = reason
+        file.write(json.dumps(entry, ensure_ascii=False) + "\n")
         file.flush()
         os.fsync(file.fileno())
 
@@ -62,9 +66,11 @@ def _status(root, project, manager, record):
         return "none"
     if record["status"] != "active":
         return record["status"]
+    if type(record.get("max_rounds")) is not int:
+        return "changed"
     if time.time() >= record["expires_at"]:
         return "expired"
-    result = dry_run(root, project, manager)
+    result = dry_run(root, project, manager, max_rounds=record.get("max_rounds"))
     if not result["ready"] or result["fingerprint"] != record["fingerprint"]:
         return "changed"
     return "active"
@@ -82,15 +88,16 @@ def inspect(root, project, manager):
         return {"project": project, "status": status,
                 "expires_at": record["expires_at"] if record else None,
                 "fingerprint": record["fingerprint"] if record else None,
+                "max_rounds": record.get("max_rounds") if record else None,
                 "real_launch_enabled": False}
 
 
-def issue(root, project, fingerprint, manager, ttl_seconds=600):
+def issue(root, project, fingerprint, manager, ttl_seconds=600, max_rounds=None):
     validate_name(project)
     if type(ttl_seconds) is not int or not 1 <= ttl_seconds <= 600:
         raise ValueError("Invalid authorization lifetime")
     with WorkflowLock(Path(root) / "config" / "settings_control"):
-        result = dry_run(root, project, manager)
+        result = dry_run(root, project, manager, max_rounds=max_rounds)
         if not result["ready"] or not isinstance(fingerprint, str) or fingerprint != result["fingerprint"]:
             raise RuntimeError("Dry Run failed or project changed; run it again")
         previous = _read(root, project)
@@ -99,11 +106,13 @@ def issue(root, project, fingerprint, manager, ttl_seconds=600):
         token = secrets.token_urlsafe(32)
         record = {"project": project, "fingerprint": fingerprint,
                   "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
-                  "status": "active", "expires_at": time.time() + ttl_seconds}
+                  "status": "active", "expires_at": time.time() + ttl_seconds,
+                  "max_rounds": result["max_rounds"]}
         _write(root, project, record)
         _audit(root, project, "issued", fingerprint)
         return {"project": project, "token": token, "fingerprint": fingerprint,
-                "expires_at": record["expires_at"], "real_launch_enabled": False}
+                "expires_at": record["expires_at"], "max_rounds": record["max_rounds"],
+                "real_launch_enabled": False}
 
 
 def revoke(root, project):
@@ -125,22 +134,60 @@ def invalidate(root, project, reason="config_changed"):
         _audit(root, project, reason, record["fingerprint"])
 
 
-def consume(root, project, token, manager):
-    """Future launch integration point. Consuming never starts a workflow."""
-    if not isinstance(token, str) or len(token) > 256:
+def _consume_locked(root, project, token, manager, max_rounds=None):
+    """Consume authorization while caller holds the settings gate.
+
+    This function must never be called without the shared gate.
+    It only updates authorization state; it never launches Codex.
+    """
+    if not isinstance(token, str) or not token or len(token) > 256:
         raise ValueError("Invalid authorization token")
-    with WorkflowLock(Path(root) / "config" / "settings_control"):
-        record = _read(root, project)
-        status = _status(root, project, manager, record)
-        if record and record["status"] == "active" and status != "active":
-            record["status"] = status
-            _write(root, project, record)
-            _audit(root, project, status, record["fingerprint"])
-        if status != "active" or not hmac.compare_digest(
-                hashlib.sha256(token.encode("utf-8")).hexdigest(), record["token_hash"]):
-            _audit(root, project, "rejected", record["fingerprint"] if record else None)
-            raise RuntimeError("Authorization is invalid or expired")
-        record["status"] = "used"
+
+    record = _read(root, project)
+    status = _status(root, project, manager, record)
+
+    if max_rounds is not None and (
+            type(max_rounds) is not int or record is None or
+            record.get("max_rounds") != max_rounds):
+        raise RuntimeError("Authorized max_rounds differs from launch request")
+
+    if record and record["status"] == "active" and status != "active":
+        record["status"] = status
         _write(root, project, record)
-        _audit(root, project, "used", record["fingerprint"])
-        return True
+        _audit(root, project, status, record["fingerprint"])
+
+    if status != "active" or not hmac.compare_digest(
+        hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        record["token_hash"]
+    ):
+        _audit(
+            root,
+            project,
+            "rejected",
+            record["fingerprint"] if record else None
+        )
+        raise RuntimeError("Authorization is invalid or expired")
+
+    record["status"] = "used"
+    _write(root, project, record)
+    _audit(root, project, "used", record["fingerprint"])
+    return True
+
+
+def consume(root, project, token, manager, max_rounds=None):
+    """Public entry point. Acquires the shared settings gate."""
+    with WorkflowLock(Path(root) / "config" / "settings_control"):
+        return _consume_locked(root, project, token, manager, max_rounds=max_rounds)
+
+
+def audit_launch_failure(root, project, launch_id=None, reason=None):
+    """Caller holds the settings gate; a consumed grant is never restored."""
+    record = _read(root, project)
+    _audit(root, project, "launch_failed", record["fingerprint"] if record else None,
+           launch_id=launch_id, reason=reason)
+
+
+def audit_simulation_completed(root, project, launch_id):
+    """Caller holds the settings gate."""
+    record = _read(root, project)
+    _audit(root, project, "simulation_completed", record["fingerprint"], launch_id=launch_id)

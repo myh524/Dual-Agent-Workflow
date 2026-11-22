@@ -156,6 +156,28 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(state.load()["status"], "completed")
             self.assertEqual(attempts, 2)
 
+    def test_status_retries_transient_state_read_contention(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manager = ProcessManager(temp)
+            runtime = manager.runtime_dir("process_test_read")
+            runtime.mkdir(parents=True)
+            state_file = runtime / "state.json"
+            state_file.write_text('{"status":"completed"}', encoding="utf-8")
+            original = Path.read_text
+            attempts = 0
+
+            def read_once_locked(path, *args, **kwargs):
+                nonlocal attempts
+                if path == state_file:
+                    attempts += 1
+                    if attempts == 1:
+                        raise PermissionError(13, "file briefly locked")
+                return original(path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", read_once_locked):
+                self.assertEqual(manager.status("process_test_read")["saved_status"], "completed")
+            self.assertEqual(attempts, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

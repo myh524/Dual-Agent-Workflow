@@ -73,14 +73,24 @@ def safe_events(path):
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
-    def selected_project(self):
+    def selected_project(self, allow_rounds=False):
         values = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-        if set(values) - {"project"} or len(values.get("project", [])) > 1:
+        allowed = {"project", "max_rounds"} if allow_rounds else {"project"}
+        if set(values) - allowed or any(len(items) != 1 for items in values.values()):
             raise ValueError("Invalid query")
         project = validate_name(values["project"][0]) if "project" in values else self.server.project
         if project != self.server.project and project not in catalog(self.server.root):
             raise FileNotFoundError("Unknown project")
         return project
+
+    def requested_rounds(self):
+        values = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        if "max_rounds" not in values:
+            return None
+        value = values["max_rounds"][0]
+        if not value.isdecimal() or not 1 <= int(value) <= 100:
+            raise ValueError("max_rounds must be an integer from 1 to 100")
+        return int(value)
 
     def settings_idle(self):
         manager = self.server.manager
@@ -170,9 +180,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif path == "/api/settings":
                 self.send_json(read_settings(self.server.root, self.selected_project()))
             elif path == "/api/dry-run":
-                project = self.selected_project()
+                project = self.selected_project(allow_rounds=True)
                 with WorkflowLock(self.server.root / "config" / "settings_control"):
-                    result = dry_run(self.server.root, project, self.server.manager)
+                    result = dry_run(self.server.root, project, self.server.manager,
+                                     max_rounds=self.requested_rounds())
                 self.send_json(result)
             elif path == "/api/authorization":
                 self.send_json(inspect_authorization(self.server.root, self.selected_project(), self.server.manager))
@@ -205,10 +216,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_json(create_project(self.server.root, data["name"]), 201)
                 return
             if path == "/api/authorization":
-                if set(data) != {"project", "fingerprint"}:
+                if set(data) not in ({"project", "fingerprint"},
+                                     {"project", "fingerprint", "max_rounds"}):
                     raise ValueError("Project and Dry Run fingerprint are required")
                 project = validate_name(data["project"])
-                self.send_json(issue(self.server.root, project, data["fingerprint"], self.server.manager), 201)
+                self.send_json(issue(self.server.root, project, data["fingerprint"], self.server.manager,
+                                     max_rounds=data.get("max_rounds")), 201)
                 return
             if path == "/api/authorization/revoke":
                 if set(data) != {"project"}:
@@ -236,11 +249,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     raise ValueError("Pause does not accept parameters")
                 result = self.server.manager.request_pause(project)
             else:
-                if set(data) - {"mode", "max_rounds", "mock_delay_seconds"}:
+                if set(data) - {"mode", "max_rounds", "mock_delay_seconds", "authorization_token"}:
                     raise ValueError("Unknown parameter")
                 mode = data.get("mode")
                 if mode not in {"mock", "codex"}:
                     raise ValueError("Explicit mode must be mock or codex")
+                if mode == "codex" and "max_rounds" not in data:
+                    raise ValueError("Real start requires explicit max_rounds")
                 rounds = data.get("max_rounds", 10)
                 if type(rounds) is not int or not 1 <= rounds <= 100:
                     raise ValueError("max_rounds must be an integer from 1 to 100")
@@ -249,6 +264,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         not 0 <= delay <= 30 or (mode != "mock" and delay != 0)):
                     raise ValueError("mock_delay_seconds requires Mock mode and a number from 0 to 30")
                 options = {"mock_delay_seconds": delay} if "mock_delay_seconds" in data else {}
+                if mode == "codex":
+                    options["authorization_token"] = data.get("authorization_token")
+                elif "authorization_token" in data:
+                    raise ValueError("Mock mode does not accept authorization")
                 result = self.server.manager.start(
                     project, mode=mode, max_rounds=rounds,
                     resume=path == "/api/resume", **options)

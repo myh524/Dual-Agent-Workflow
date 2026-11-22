@@ -80,12 +80,13 @@ def _main():
         "mock_demo" if mode == "mock"
         else "codex_demo"
     )
-    config = (load_snapshot(ROOT, project, args.launch_id) if args.launch_id else
-              effective_config(ROOT, project, mode, args.max_rounds or config["max_rounds"]))
+    # Reject direct and forged managed Codex launches before reading any snapshot.
     try:
         require_codex_opt_in(mode)
     except RuntimeError as exc:
         parser.error(str(exc))
+    config = (load_snapshot(ROOT, project, args.launch_id) if args.launch_id else
+              effective_config(ROOT, project, mode, args.max_rounds or config["max_rounds"]))
 
     is_mock_project = (
         project == "mock_demo"

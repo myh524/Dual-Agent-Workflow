@@ -161,9 +161,13 @@ a { color: #83acff; }
 <section class="card" style="margin-bottom:20px">
   <h2>真实工程 Dry Run 预检</h2>
   <p class="muted">只检查文件、配置、进程和工作区；不会启动 Codex。真实运行在本版本仍被锁定。</p>
+  <label>真实工程最大执行轮次 <input id="realMaxRounds" type="number" min="1" max="100" value="3" required></label>
   <button id="dryRunButton" type="button">运行预检</button>
   <button id="authorizeButton" type="button" disabled>生成一次性授权</button>
   <button id="revokeAuthorization" type="button">撤销授权</button>
+  <button id="realStartButton" type="button" disabled>真实 Codex 启动</button>
+  <p id="realLaunchConfig" class="muted"></p>
+  <p id="realStartMessage" role="status"></p>
   <div id="preflightResults" role="status" style="margin-top:12px;white-space:pre-wrap"></div>
   <p id="authStatus" class="muted"></p>
 </section>
@@ -653,6 +657,26 @@ refresh();
 (() => {
   let revision = "";
   let dryRunFingerprint = null;
+  let authorizationToken = null;
+  let realLaunchEnabled = false;
+  let authorizationActive = false;
+  let processIdle = false;
+  const rounds = () => {
+    const value = Number($("realMaxRounds").value);
+    if (!Number.isInteger(value) || value < 1 || value > 100) throw new Error("轮次必须为 1～100 的整数");
+    return value;
+  };
+  function updateRealStart() {
+    $("realStartButton").disabled = !(realLaunchEnabled && authorizationActive && authorizationToken && processIdle);
+  }
+  $("realMaxRounds").addEventListener("input", () => {
+    dryRunFingerprint = null;
+    authorizationToken = null;
+    authorizationActive = false;
+    $("authorizeButton").disabled = true;
+    $("preflightResults").textContent = "轮次已变化，请重新预检和授权。";
+    updateRealStart();
+  });
   for (const id of ["reviewerEffort", "executorEffort"]) {
     for (const value of ["minimal", "low", "medium", "high", "xhigh"]) {
       const option = document.createElement("option");
@@ -687,9 +711,21 @@ refresh();
       $(role + "Input").value = settings.roles[role].model || "";
       $(role + "Effort").value = settings.roles[role].reasoning_effort || "medium";
     }
+    $("realLaunchConfig").textContent = ["reviewer", "executor"].map(role => {
+      const item = settings.roles[role];
+      return role + "：" + item.model + " / " + item.reasoning_effort + " / " + item.sandbox;
+    }).join("；");
     $("settingsSource").textContent = settings.source + "；更改在下次启动或恢复时生效。";
     const authorization = await json("/api/authorization" + projectQuery());
-    $("authStatus").textContent = "授权状态：" + authorization.status + "；真实启动仍被锁定。";
+    authorizationActive = authorization.status === "active" && authorization.max_rounds === rounds();
+    realLaunchEnabled = authorization.real_launch_enabled === true;
+    $("authStatus").textContent = "授权状态：" + authorization.status +
+      "；批准轮次：" + (authorization.max_rounds ?? "-") +
+      "；有效期至：" + (authorization.expires_at ? new Date(authorization.expires_at * 1000).toLocaleString() : "-") +
+      "；真实启动" + (realLaunchEnabled ? "可用" : "仍被锁定") + "。";
+    const process = await json("/api/status" + projectQuery());
+    processIdle = !process.managed_running && process.saved_status === "not_started";
+    updateRealStart();
   }
   $("projectSelect").addEventListener("change", () => {
     location.search = "?project=" + encodeURIComponent($("projectSelect").value);
@@ -712,6 +748,9 @@ refresh();
       await json("/api/settings", post({project:selectedProject, revision, roles}));
       $("settingsMessage").textContent = "设置已保存；下次启动或恢复时生效。";
       dryRunFingerprint = null;
+      authorizationToken = null;
+      authorizationActive = false;
+      updateRealStart();
       $("authorizeButton").disabled = true;
       $("preflightResults").textContent = "设置已变化，请重新预检。";
       await load();
@@ -723,11 +762,15 @@ refresh();
     $("authorizeButton").disabled = true;
     $("preflightResults").textContent = "正在预检...";
     try {
-      const result = await json("/api/dry-run" + projectQuery());
+      const query = new URLSearchParams({project:selectedProject, max_rounds:String(rounds())});
+      const result = await json("/api/dry-run?" + query);
       $("preflightResults").textContent = result.checks.map(x =>
         (x.ok ? "✓ " : "✗ ") + x.name + "：" + x.message).join("\n") +
         (result.ready ? "\n预检通过；真实启动仍被锁定。" : "\n预检未通过。");
       dryRunFingerprint = result.ready ? result.fingerprint : null;
+      $("realLaunchConfig").textContent = "批准轮次：" + result.max_rounds + "；" +
+        ["reviewer", "executor"].map(role => role + "：" + result.config?.[role]?.model +
+        " / " + result.config?.[role]?.reasoning_effort + " / " + result.config?.[role]?.sandbox).join("；");
       $("authorizeButton").disabled = !dryRunFingerprint;
     } catch (error) {
       $("preflightResults").textContent = "预检失败：" + error.message;
@@ -736,7 +779,11 @@ refresh();
   $("authorizeButton").addEventListener("click", async () => {
     if (!dryRunFingerprint || !window.confirm("为当前工程和配置生成一次性授权？这不会启动 Codex。")) return;
     try {
-      const result = await json("/api/authorization", post({project:selectedProject, fingerprint:dryRunFingerprint}));
+      const result = await json("/api/authorization", post({project:selectedProject,
+        fingerprint:dryRunFingerprint, max_rounds:rounds()}));
+      authorizationToken = result.token;
+      authorizationActive = true;
+      updateRealStart();
       $("authStatus").textContent = "授权已签发；令牌仅显示一次：" + result.token + "。真实启动仍被锁定。";
       dryRunFingerprint = null;
       $("authorizeButton").disabled = true;
@@ -745,8 +792,27 @@ refresh();
   $("revokeAuthorization").addEventListener("click", async () => {
     try {
       const result = await json("/api/authorization/revoke", post({project:selectedProject}));
+      authorizationToken = null;
+      authorizationActive = false;
+      updateRealStart();
       $("authStatus").textContent = "授权状态：" + result.status + "；真实启动仍被锁定。";
     } catch (error) { $("authStatus").textContent = "撤销失败：" + error.message; }
+  });
+  $("realStartButton").addEventListener("click", async () => {
+    if ($( "realStartButton" ).disabled) return;
+    const detail = $("realLaunchConfig").textContent + "；执行轮次：" + rounds();
+    if (!window.confirm("确认真实 Codex 执行？可能修改工程文件并消耗模型额度。\n" + detail)) return;
+    try {
+      const result = await json("/api/start", post({project:selectedProject, mode:"codex",
+        max_rounds:rounds(), authorization_token:authorizationToken}));
+      authorizationToken = null;
+      authorizationActive = false;
+      updateRealStart();
+      $("realStartMessage").textContent = "已启动进程 PID " + result.pid;
+    } catch (error) {
+      $("realStartMessage").textContent = "启动失败：" + error.message;
+      await load();
+    }
   });
 })();
 </script>

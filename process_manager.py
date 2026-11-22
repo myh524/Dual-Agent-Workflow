@@ -4,10 +4,12 @@ import sys
 import subprocess
 import threading
 import time
+import os
 
 from windows_job import WindowsJob, popen_in_job
 from workflow_lock import WorkflowLock, WorkflowLockedError
 from launch_safety import effective_config, require_codex_opt_in, validate_real_project, validate_runtime_config, write_snapshot
+from run_authorization import _consume_locked, audit_launch_failure
 
 from pathlib import Path
 from datetime import datetime
@@ -49,12 +51,15 @@ class ProcessManager:
 
         path = self.runtime_dir(project) / "state.json"
 
-        if not path.exists():
-            return {}
-
-        return json.loads(
-            path.read_text(encoding="utf-8-sig")
-        )
+        for attempt in range(20):
+            try:
+                if not path.exists():
+                    return {}
+                return json.loads(path.read_text(encoding="utf-8-sig"))
+            except PermissionError:
+                if os.name != "nt" or attempt == 19:
+                    raise
+                time.sleep(0.02)
 
     def status(self, project):
 
@@ -101,7 +106,8 @@ class ProcessManager:
         mode="codex",
         max_rounds=10,
         resume=False,
-        mock_delay_seconds=0
+        mock_delay_seconds=0,
+        authorization_token=None
     ):
 
         with self.lock:
@@ -128,7 +134,12 @@ class ProcessManager:
                 raise ValueError("Mock mode requires mock_demo or process_test_* project")
             if mode == "codex" and mock_project:
                 raise ValueError("Codex mode requires a separate project")
+            # Hard stop remains in force for this release, including managed launches.
             require_codex_opt_in(mode)
+            if mode == "mock" and authorization_token is not None:
+                raise ValueError("Mock mode does not accept authorization")
+            if mode == "codex" and resume:
+                raise RuntimeError("Real resume requires a separate authorization flow")
 
             current = self.status(project)
 
@@ -215,7 +226,12 @@ class ProcessManager:
             )
 
             job = WindowsJob()
+            authorization_consumed = False
             try:
+                if mode == "codex":
+                    _consume_locked(self.root, project, authorization_token,
+                                    self, max_rounds=max_rounds)
+                    authorization_consumed = True
                 with log_path.open("ab") as log:
                     process = popen_in_job(
                         job, command,
@@ -226,6 +242,8 @@ class ProcessManager:
                     )
             except BaseException:
                 job.close()
+                if authorization_consumed:
+                    audit_launch_failure(self.root, project)
                 raise
 
             self.jobs[project] = job
