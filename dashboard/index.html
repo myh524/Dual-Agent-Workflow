@@ -808,7 +808,8 @@ refresh();
       authorizationToken = null;
       authorizationActive = false;
       updateRealStart();
-      $("realStartMessage").textContent = "已启动进程 PID " + result.pid;
+      $("realStartMessage").textContent = "启动请求已接收；PID " + result.pid +
+        "；启动 ID " + (result.launch_id || "-") + "。请继续检查运行状态。";
     } catch (error) {
       $("realStartMessage").textContent = "启动失败：" + error.message;
       await load();

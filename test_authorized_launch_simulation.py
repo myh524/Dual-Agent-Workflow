@@ -87,7 +87,8 @@ class SimulatedLaunchTests(unittest.TestCase):
         with patch("authorized_launch_simulation.secrets.token_urlsafe", return_value="known-nonce"):
             result = simulate_start(self.root, "real_one", token, 3)
         with self.assertRaisesRegex(RuntimeError, "Invalid simulation credential"):
-            consume_simulation_ticket(self.root, "real_one", result["launch_id"], "known-nonce")
+            consume_simulation_ticket(self.root, "real_one", result["launch_id"], "known-nonce",
+                                      result["run_id"])
 
     def test_spawn_failure_consumes_token_and_audits(self):
         token = self.grant()
@@ -146,6 +147,40 @@ class SimulatedLaunchTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "exited"):
                 simulate_start(self.root, "real_one", token, 3)
         self.assertEqual(inspect(self.root, "real_one", self.manager)["status"], "used")
+
+    def test_credential_fingerprint_tamper_is_rejected(self):
+        token = self.grant()
+        from authorized_launch_simulation import popen_in_job as real_spawn
+        def tamper_then_spawn(job, command, **kwargs):
+            ticket_path = self.root / "runtime/real_one" / f"simulation_ticket_{command[4]}.json"
+            ticket = json.loads(ticket_path.read_text(encoding="utf-8"))
+            ticket["fingerprint"] = "forged"
+            ticket_path.write_text(json.dumps(ticket), encoding="utf-8")
+            return real_spawn(job, command, **kwargs)
+        with patch("authorized_launch_simulation.popen_in_job", side_effect=tamper_then_spawn):
+            with self.assertRaisesRegex(RuntimeError, "exited"):
+                simulate_start(self.root, "real_one", token, 3)
+
+    def test_wrong_run_identity_is_rejected_by_child(self):
+        token = self.grant()
+        from authorized_launch_simulation import popen_in_job as real_spawn
+        def wrong_identity(job, command, **kwargs):
+            kwargs["env"] = {**kwargs["env"], "DUAL_AGENT_SIMULATION_RUN_ID": "wrong"}
+            return real_spawn(job, command, **kwargs)
+        with patch("authorized_launch_simulation.popen_in_job", side_effect=wrong_identity):
+            with self.assertRaisesRegex(RuntimeError, "exited"):
+                simulate_start(self.root, "real_one", token, 3)
+
+    def test_other_project_cannot_use_authorization(self):
+        for folder in ("projects/real_two", "workspace/real_two"):
+            (self.root / folder).mkdir(parents=True)
+        for name in ("objective.md", "master_plan.md"):
+            (self.root / "projects/real_two" / name).write_text("second project", encoding="utf-8")
+        token = self.grant()
+        with patch("authorized_launch_simulation.popen_in_job") as spawn:
+            with self.assertRaises(RuntimeError):
+                simulate_start(self.root, "real_two", token, 3)
+            spawn.assert_not_called()
 
     def test_timeout_closes_job_and_keeps_token_used(self):
         token = self.grant()

@@ -118,6 +118,8 @@ class ApiTests(unittest.TestCase):
             result = json.loads(response.read())
             connection.close()
             self.assertEqual(response.status, 202, result)
+            self.assertEqual(result["status"], "starting")
+            self.assertRegex(result["launch_id"], r"^\d{8}_\d{6}_\d{6}$")
             for _ in range(100):
                 status = manager.status(project)
                 if not status["managed_running"]:

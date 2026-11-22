@@ -271,6 +271,8 @@ class ProcessManager:
             return {
                 "project": project,
                 "pid": process.pid,
+                "launch_id": timestamp,
+                "status": "starting",
                 "log": str(log_path),
                 "command": command
             }

@@ -8,10 +8,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
-from launch_safety import effective_config, snapshot_path, write_snapshot
+from launch_safety import effective_config, load_snapshot, snapshot_path, write_snapshot
+from preflight import _project_fingerprint
 from process_manager import ProcessManager
 from project_store import validate_name
 from run_authorization import (_consume_locked, _paths, _read,
@@ -52,20 +54,27 @@ def _write_ticket(path, data):
             os.unlink(temporary)
 
 
-def consume_simulation_ticket(root, project, launch_id, nonce):
+def consume_simulation_ticket(root, project, launch_id, nonce, run_id=None):
     """Child side: bind the one-use credential to the snapshot and grant."""
     _require_mock_only()
     path = _ticket_path(root, project, launch_id)
     with WorkflowLock(path.parent / "simulation_ticket_gate"):
         ticket = json.loads(path.read_text(encoding="utf-8"))
         record = _read(root, project)
+        config = load_snapshot(root, project, launch_id)
         if (ticket.get("status") != "issued" or ticket.get("project") != project or
                 ticket.get("launch_id") != launch_id or record is None or
+                ticket.get("intent") != "initial" or ticket.get("run_id") != run_id or
+                not isinstance(run_id, str) or not run_id or
                 type(ticket.get("expires_at")) not in (int, float) or
                 time.time() >= ticket["expires_at"] or
                 record.get("status") != "used" or
                 ticket.get("authorization_hash") != record.get("token_hash") or
+                ticket.get("fingerprint") != record.get("fingerprint") or
+                config.get("mode") != "codex" or
+                config.get("max_rounds") != record.get("max_rounds") or
                 ticket.get("snapshot_hash") != _digest(snapshot_path(root, project, launch_id)) or
+                ticket.get("fingerprint") != _project_fingerprint(root, project, config) or
                 not isinstance(nonce, str) or
                 not hmac.compare_digest(ticket.get("nonce_hash", ""),
                                         hashlib.sha256(nonce.encode()).hexdigest())):
@@ -103,13 +112,16 @@ def simulate_start(root, project, token, max_rounds, *, timeout=5):
                 snapshot.unlink(missing_ok=True)
                 raise
             nonce = secrets.token_urlsafe(32)
+            run_id = uuid.uuid4().hex
             record = _read(root, project)
             ticket_path = _ticket_path(root, project, launch_id)
             job = None
             process = None
             try:
                 _write_ticket(ticket_path, {
-                    "project": project, "launch_id": launch_id, "status": "issued",
+                    "project": project, "launch_id": launch_id, "run_id": run_id,
+                    "intent": "initial", "fingerprint": record["fingerprint"],
+                    "status": "issued",
                     "expires_at": time.time() + 30,
                     "authorization_hash": record["token_hash"],
                     "snapshot_hash": _digest(snapshot),
@@ -119,12 +131,13 @@ def simulate_start(root, project, token, max_rounds, *, timeout=5):
                 process = popen_in_job(job, [sys.executable, str(child), str(root), project, launch_id],
                                        cwd=str(root), stdin=subprocess.PIPE,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       text=True)
+                                       text=True, env={**os.environ, "DUAL_AGENT_SIMULATION_RUN_ID": run_id})
                 process.communicate(input=nonce + "\n", timeout=timeout)
                 if process.returncode != 0:
                     raise RuntimeError(f"Simulation child exited with {process.returncode}")
                 audit_simulation_completed(root, project, launch_id)
                 return {"project": project, "launch_id": launch_id,
+                        "run_id": run_id,
                         "pid": process.pid, "exit_code": process.returncode,
                         "snapshot": str(snapshot)}
             except BaseException as exc:

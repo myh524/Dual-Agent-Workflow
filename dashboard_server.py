@@ -271,7 +271,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 result = self.server.manager.start(
                     project, mode=mode, max_rounds=rounds,
                     resume=path == "/api/resume", **options)
-                result = {"project": result["project"], "pid": result["pid"]}
+                result = {"project": result["project"], "pid": result["pid"],
+                          "launch_id": result.get("launch_id"), "status": "starting"}
             self.send_json(result, 202)
         except ValueError as exc:
             self.error_json(400, "bad_request", str(exc))
