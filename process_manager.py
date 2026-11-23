@@ -10,6 +10,10 @@ from windows_job import WindowsJob, popen_in_job
 from workflow_lock import WorkflowLock, WorkflowLockedError
 from launch_safety import effective_config, require_codex_opt_in, validate_real_project, validate_runtime_config, write_snapshot
 from run_authorization import _consume_locked, audit_launch_failure
+from managed_launch_credential import prepare_credential, abort_credential
+from real_resume_policy import assess_real_resume
+from resume_authorization import _consume_resume_locked, audit_resume_launch_failure
+from windows_acl_report import inspect_runtime_acl
 
 from pathlib import Path
 from datetime import datetime
@@ -136,10 +140,10 @@ class ProcessManager:
                 raise ValueError("Codex mode requires a separate project")
             # Hard stop remains in force for this release, including managed launches.
             require_codex_opt_in(mode)
+            if mode == "codex" and not inspect_runtime_acl(self.root, project)["ready"]:
+                raise RuntimeError("Unsafe Windows ACL for real launch")
             if mode == "mock" and authorization_token is not None:
                 raise ValueError("Mock mode does not accept authorization")
-            if mode == "codex" and resume:
-                raise RuntimeError("Real resume requires a separate authorization flow")
 
             current = self.status(project)
 
@@ -190,6 +194,11 @@ class ProcessManager:
                     "No saved state to resume"
                 )
 
+            if mode == "codex" and resume:
+                eligible = assess_real_resume(self.root, project, state.get("launch_id"), state)
+                if eligible["max_rounds"] != max_rounds:
+                    raise RuntimeError("Resume rounds differ from the original run")
+
             config = effective_config(self.root, project, mode, max_rounds)
             if mode == "codex":
                 validate_runtime_config(config)
@@ -228,22 +237,40 @@ class ProcessManager:
             job = WindowsJob()
             authorization_consumed = False
             try:
+                credential = None
                 if mode == "codex":
-                    _consume_locked(self.root, project, authorization_token,
-                                    self, max_rounds=max_rounds)
+                    if resume:
+                        _consume_resume_locked(self.root, project, state["launch_id"],
+                                               authorization_token, self)
+                    else:
+                        _consume_locked(self.root, project, authorization_token,
+                                        self, max_rounds=max_rounds)
                     authorization_consumed = True
+                    credential = prepare_credential(self.root, project, timestamp,
+                                                    purpose="resume" if resume else "initial")
+                    command.extend(("--managed-run-id", credential["run_id"]))
                 with log_path.open("ab") as log:
                     process = popen_in_job(
                         job, command,
                         cwd=str(self.root),
-                        stdin=subprocess.DEVNULL,
+                        stdin=subprocess.PIPE if credential else subprocess.DEVNULL,
                         stdout=log,
-                        stderr=subprocess.STDOUT
+                        stderr=subprocess.STDOUT,
+                        **({"text": True} if credential else {})
                     )
+                    if credential:
+                        process.stdin.write(credential["secret"] + "\n")
+                        process.stdin.close()
             except BaseException:
                 job.close()
+                if credential:
+                    abort_credential(self.root, project, timestamp)
                 if authorization_consumed:
-                    audit_launch_failure(self.root, project)
+                    if resume:
+                        audit_resume_launch_failure(self.root, project, state["launch_id"],
+                                                    "process_creation_failed")
+                    else:
+                        audit_launch_failure(self.root, project)
                 raise
 
             self.jobs[project] = job

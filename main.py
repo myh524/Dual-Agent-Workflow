@@ -12,6 +12,8 @@ from state_manager import StateManager
 from orchestrator import Orchestrator
 from workflow_lock import WorkflowLock, WorkflowLockedError
 from launch_safety import effective_config, load_snapshot, require_codex_opt_in, validate_real_project, validate_runtime_config, write_snapshot
+from managed_child_entry import verify_initial_child, verify_resume_child
+from windows_acl_report import inspect_runtime_acl
 
 
 ROOT = Path(__file__).resolve().parent
@@ -65,6 +67,7 @@ def _main():
 
     parser.add_argument("--mock-delay-seconds", type=float, default=0)
     parser.add_argument("--launch-id", default=None)
+    parser.add_argument("--managed-run-id", default=None)
 
     args = parser.parse_args()
 
@@ -130,12 +133,26 @@ def _main():
     runtime = ROOT / "runtime" / project
 
     if mode == "codex":
+        if not inspect_runtime_acl(ROOT, project)["ready"]:
+            print("Unsafe Windows ACL for real launch")
+            return 2
         try:
             validate_runtime_config(config)
             validate_real_project(ROOT, project, config)
         except RuntimeError as exc:
             print(exc)
             return 1
+        if not args.launch_id or not args.managed_run_id:
+            parser.error("Real launch requires a managed credential")
+        try:
+            verifier = verify_resume_child if args.resume else verify_initial_child
+            verifier(ROOT, project, args.launch_id, args.managed_run_id,
+                     config["max_rounds"])
+        except RuntimeError:
+            print("Managed launch credential rejected")
+            return 2
+    elif args.managed_run_id:
+        parser.error("Mock mode does not accept managed credentials")
 
     print("=" * 55)
     print("DUAL AGENT WORKFLOW V1")
@@ -190,6 +207,16 @@ def run_locked(args, config, mode, project, workspace, runtime):
     state_manager = StateManager(runtime)
     state = state_manager.load()
 
+    if mode == "codex":
+        if not args.resume:
+            import hashlib
+            from launch_safety import snapshot_path
+            state["launch_id"] = args.launch_id
+            state["run_id"] = args.managed_run_id
+            state["snapshot_sha256"] = hashlib.sha256(
+                snapshot_path(ROOT, project, args.launch_id).read_bytes()).hexdigest()
+        state_manager.save(state)
+
     if args.resume:
 
         if state["phase"] == "executing":
@@ -211,6 +238,9 @@ def run_locked(args, config, mode, project, workspace, runtime):
             )
 
             return 1
+
+        if mode == "codex":
+            state["last_resume_run_id"] = args.managed_run_id
 
         (runtime / "pause.request").unlink(missing_ok=True)
 

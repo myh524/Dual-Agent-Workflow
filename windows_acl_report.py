@@ -18,17 +18,21 @@ def inspect_runtime_acl(root, project):
     """
     validate_name(project)
     root = Path(root)
-    targets = {"runtime": root / "runtime",
+    targets = {"parent": root.parent, "project_root": root,
+               "runtime": root / "runtime",
                "project_runtime": root / "runtime" / project,
                "global_config": root / "config" / "config.json"}
     runtime = targets["project_runtime"]
     if runtime.is_dir() and not runtime.is_symlink():
-        for name in ("authorization.json", "authorization_audit.jsonl"):
+        for name in ("authorization.json", "resume_authorization.json",
+                     "authorization_audit.jsonl", "state.json"):
             path = runtime / name
             if path.exists():
                 targets[name] = path
-        for path in runtime.glob("launch_*.json"):
-            targets["snapshot:" + path.name] = path
+        for pattern, label in (("launch_*.json", "snapshot:"),
+                               ("managed_credential_*.json", "credential:")):
+            for path in runtime.glob(pattern):
+                targets[label + path.name] = path
     findings = set()
     checked = []
     for label, path in targets.items():

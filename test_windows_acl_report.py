@@ -37,7 +37,7 @@ class AclReportTests(unittest.TestCase):
             self.assertFalse(result["ready"])
             self.assertIn("broad_read", result["findings"])
             self.assertIn("broad_write", result["findings"])
-            self.assertEqual(run.call_count, 3)
+            self.assertEqual(run.call_count, 5)
 
 
 if __name__ == "__main__":

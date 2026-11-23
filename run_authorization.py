@@ -11,6 +11,7 @@ from pathlib import Path
 
 from preflight import dry_run
 from project_store import validate_name
+from private_runtime_acl import ensure_private_runtime
 from workflow_lock import WorkflowLock
 
 
@@ -100,6 +101,7 @@ def issue(root, project, fingerprint, manager, ttl_seconds=600, max_rounds=None)
         result = dry_run(root, project, manager, max_rounds=max_rounds)
         if not result["ready"] or not isinstance(fingerprint, str) or fingerprint != result["fingerprint"]:
             raise RuntimeError("Dry Run failed or project changed; run it again")
+        ensure_private_runtime(root, project)
         previous = _read(root, project)
         if previous and previous["status"] == "active":
             _audit(root, project, "superseded", previous["fingerprint"])
