@@ -1,6 +1,9 @@
 """Credential protocol tests never execute Codex."""
 import hashlib
+import io
+import contextlib
 import json
+import os
 import tempfile
 import subprocess
 import sys
@@ -13,7 +16,10 @@ from launch_safety import effective_config, write_snapshot
 from private_runtime_acl import ensure_private_runtime
 from managed_launch_credential import (prepare_credential, verify_and_consume_credential,
                                        abort_credential)
+from managed_child_entry import verify_initial_child, valid_runner_permit
+from codex_runner import CodexRunner
 from process_manager import ProcessManager
+import main
 from preflight import dry_run
 from run_authorization import issue, _consume_locked
 from workflow_lock import WorkflowLock
@@ -54,6 +60,45 @@ class ManagedCredentialTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             verify_and_consume_credential(self.root, self.project, self.launch_id,
                                           grant["run_id"], grant["secret"], purpose="initial", max_rounds=3)
+
+    def test_child_verification_mints_one_process_local_runner_permit(self):
+        grant = prepare_credential(self.root, self.project, self.launch_id)
+        permit = verify_initial_child(self.root, self.project, self.launch_id,
+                                      grant["run_id"], 3,
+                                      stream=io.StringIO(grant["secret"] + "\n"))
+        self.assertTrue(valid_runner_permit(permit))
+        self.assertFalse(valid_runner_permit(object()))
+        with self.assertRaises(RuntimeError):
+            verify_initial_child(self.root, self.project, self.launch_id,
+                                 grant["run_id"], 3,
+                                 stream=io.StringIO(grant["secret"] + "\n"))
+
+    def test_runner_uses_parent_managed_job_without_nested_assignment(self):
+        grant = prepare_credential(self.root, self.project, self.launch_id)
+        permit = verify_initial_child(self.root, self.project, self.launch_id,
+                                      grant["run_id"], 3,
+                                      stream=io.StringIO(grant["secret"] + "\n"))
+        config = effective_config(self.root, self.project, "codex", 3)
+        with patch.dict(os.environ, {"DUAL_AGENT_TEST_MODE": ""}), \
+                patch("codex_runner.shutil.which", return_value="C:/tools/codex.exe"):
+            runner = CodexRunner(self.root, self.root / "workspace/real_one",
+                                 self.root / "runtime/real_one", config, object(), permit)
+        self.assertEqual(runner.codex, "C:/tools/codex.exe")
+        self.assertFalse(hasattr(runner, "job"))
+
+    def test_forged_launch_arguments_without_secret_rejected_before_runner(self):
+        grant = prepare_credential(self.root, self.project, self.launch_id)
+        args = ["main.py", "--mode", "codex", "--project", self.project,
+                "--max-rounds", "3", "--launch-id", self.launch_id,
+                "--managed-run-id", grant["run_id"]]
+        with patch.dict(os.environ, {"DUAL_AGENT_TEST_MODE": ""}), \
+                patch.object(main, "ROOT", self.root), \
+                patch.object(sys, "argv", args), \
+                patch.object(sys, "stdin", io.StringIO("wrong\n")), \
+                patch.object(main, "CodexRunner") as runner, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main.main(), 2)
+            runner.assert_not_called()
 
     def test_wrong_identity_rounds_and_snapshot_rejected(self):
         grant = prepare_credential(self.root, self.project, self.launch_id, purpose="initial")

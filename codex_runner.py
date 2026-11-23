@@ -2,8 +2,8 @@ import json
 import shutil
 import subprocess
 
-from windows_job import WindowsJob
 from launch_safety import require_codex_opt_in
+from managed_child_entry import valid_runner_permit
 
 from pathlib import Path
 from datetime import datetime
@@ -25,9 +25,10 @@ class CodexRunner:
         workspace,
         runtime,
         config,
-        state_manager
+        state_manager,
+        runner_permit=None
     ):
-        require_codex_opt_in("codex")
+        require_codex_opt_in("codex", managed=valid_runner_permit(runner_permit))
 
         self.root = Path(root).resolve()
         self.workspace = Path(workspace).resolve()
@@ -49,14 +50,9 @@ class CodexRunner:
         if not self.codex:
             raise CodexError("Codex CLI not found")
 
-        # Only the dedicated orchestrator enters this job. Its child
-        # processes join automatically and die if the orchestrator exits.
-        self.job = WindowsJob()
-        try:
-            self.job.assign_current()
-        except BaseException:
-            self.job.close()
-            raise
+        # ProcessManager already placed this orchestrator in its managed
+        # kill-on-close job before releasing the suspended child thread.
+        # Codex subprocesses inherit that job, so a second assignment is unnecessary.
 
     def read_text(self, path):
 

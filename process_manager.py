@@ -13,7 +13,6 @@ from run_authorization import _consume_locked, audit_launch_failure
 from managed_launch_credential import prepare_credential, abort_credential
 from real_resume_policy import assess_real_resume
 from resume_authorization import _consume_resume_locked, audit_resume_launch_failure
-from windows_acl_report import inspect_runtime_acl
 
 from pathlib import Path
 from datetime import datetime
@@ -138,10 +137,7 @@ class ProcessManager:
                 raise ValueError("Mock mode requires mock_demo or process_test_* project")
             if mode == "codex" and mock_project:
                 raise ValueError("Codex mode requires a separate project")
-            # Hard stop remains in force for this release, including managed launches.
-            require_codex_opt_in(mode)
-            if mode == "codex" and not inspect_runtime_acl(self.root, project)["ready"]:
-                raise RuntimeError("Unsafe Windows ACL for real launch")
+            require_codex_opt_in(mode, managed=(mode == "codex"))
             if mode == "mock" and authorization_token is not None:
                 raise ValueError("Mock mode does not accept authorization")
 
@@ -284,16 +280,39 @@ class ProcessManager:
             # its workflow lock (or has exited). No other dashboard can
             # save settings in the launch gap.
             deadline = time.monotonic() + 10
+            lock_acquired = False
             while process.poll() is None:
                 try:
                     with WorkflowLock(runtime):
                         pass
                 except WorkflowLockedError:
+                    lock_acquired = True
                     break
                 if time.monotonic() >= deadline:
                     job.close()
+                    if credential:
+                        abort_credential(self.root, project, timestamp)
+                        if resume:
+                            audit_resume_launch_failure(self.root, project, state["launch_id"],
+                                                        "child_lock_timeout")
+                        else:
+                            audit_launch_failure(self.root, project, timestamp,
+                                                 "child_lock_timeout")
                     raise RuntimeError("Workflow did not acquire its lock")
                 time.sleep(.02)
+
+            exit_code = process.poll()
+            if credential and not lock_acquired and exit_code not in (None, 0):
+                job.close()
+                abort_credential(self.root, project, timestamp)
+                if resume:
+                    audit_resume_launch_failure(self.root, project, state["launch_id"],
+                                                "child_exited_before_lock")
+                else:
+                    audit_launch_failure(self.root, project, timestamp,
+                                         "child_exited_before_lock")
+                raise RuntimeError("Managed child exited before acquiring workflow lock; "
+                                   f"exit code {exit_code}; inspect {log_path}")
 
             return {
                 "project": project,

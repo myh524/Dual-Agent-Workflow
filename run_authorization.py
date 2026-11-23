@@ -1,4 +1,4 @@
-"""One-time, project-bound authorization records; no launch integration."""
+"""One-time, project-bound authorization for managed real launches."""
 import hashlib
 import hmac
 import json
@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from preflight import dry_run
+from launch_safety import real_launch_available
 from project_store import validate_name
 from private_runtime_acl import ensure_private_runtime
 from workflow_lock import WorkflowLock
@@ -90,7 +91,7 @@ def inspect(root, project, manager):
                 "expires_at": record["expires_at"] if record else None,
                 "fingerprint": record["fingerprint"] if record else None,
                 "max_rounds": record.get("max_rounds") if record else None,
-                "real_launch_enabled": False}
+                "real_launch_enabled": real_launch_available()}
 
 
 def issue(root, project, fingerprint, manager, ttl_seconds=600, max_rounds=None):
@@ -114,7 +115,7 @@ def issue(root, project, fingerprint, manager, ttl_seconds=600, max_rounds=None)
         _audit(root, project, "issued", fingerprint)
         return {"project": project, "token": token, "fingerprint": fingerprint,
                 "expires_at": record["expires_at"], "max_rounds": record["max_rounds"],
-                "real_launch_enabled": False}
+                "real_launch_enabled": real_launch_available()}
 
 
 def revoke(root, project):

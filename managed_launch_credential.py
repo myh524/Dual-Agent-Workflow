@@ -1,4 +1,4 @@
-"""One-use managed child credential protocol. Does not unlock Codex."""
+"""One-use managed child credential protocol."""
 import hashlib
 import hmac
 import json

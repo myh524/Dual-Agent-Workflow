@@ -766,7 +766,7 @@ refresh();
       const result = await json("/api/dry-run?" + query);
       $("preflightResults").textContent = result.checks.map(x =>
         (x.ok ? "✓ " : "✗ ") + x.name + "：" + x.message).join("\n") +
-        (result.ready ? "\n预检通过；真实启动仍被锁定。" : "\n预检未通过。");
+        (result.ready ? "\n预检通过；授权后可启动真实工作流。" : "\n预检未通过。");
       dryRunFingerprint = result.ready ? result.fingerprint : null;
       $("realLaunchConfig").textContent = "批准轮次：" + result.max_rounds + "；" +
         ["reviewer", "executor"].map(role => role + "：" + result.config?.[role]?.model +
@@ -783,8 +783,10 @@ refresh();
         fingerprint:dryRunFingerprint, max_rounds:rounds()}));
       authorizationToken = result.token;
       authorizationActive = true;
+      realLaunchEnabled = result.real_launch_enabled === true;
       updateRealStart();
-      $("authStatus").textContent = "授权已签发；令牌仅显示一次：" + result.token + "。真实启动仍被锁定。";
+      $("authStatus").textContent = "授权已签发，有效期至 " +
+        new Date(result.expires_at * 1000).toLocaleString() + "；已批准 " + result.max_rounds + " 轮。";
       dryRunFingerprint = null;
       $("authorizeButton").disabled = true;
     } catch (error) { $("authStatus").textContent = "授权失败：" + error.message; }
@@ -795,7 +797,7 @@ refresh();
       authorizationToken = null;
       authorizationActive = false;
       updateRealStart();
-      $("authStatus").textContent = "授权状态：" + result.status + "；真实启动仍被锁定。";
+      $("authStatus").textContent = "授权状态：" + result.status + "。";
     } catch (error) { $("authStatus").textContent = "撤销失败：" + error.message; }
   });
   $("realStartButton").addEventListener("click", async () => {

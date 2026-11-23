@@ -10,9 +10,13 @@ from project_store import EFFORTS, MODEL, validate_name
 LAUNCH_ID = re.compile(r"[0-9]{8}_[0-9]{6}_[0-9]{6}\Z")
 
 
-def require_codex_opt_in(mode):
-    if mode == "codex":
-        raise RuntimeError("Real Codex is disabled in V1.2.4 pending explicit user authorization")
+def real_launch_available():
+    return not bool(os.environ.get("DUAL_AGENT_TEST_MODE"))
+
+
+def require_codex_opt_in(mode, *, managed=False):
+    if mode == "codex" and (not managed or not real_launch_available()):
+        raise RuntimeError("Real Codex is disabled without a managed, non-test launch")
 
 
 def _safe_file(root, relative, label):

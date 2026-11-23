@@ -207,17 +207,15 @@ class DryRunTests(unittest.TestCase):
             report3["fingerprint"], report10["fingerprint"]
         )
 
-        grant = issue(
-            self.root,
-            "real_one",
-            report3["fingerprint"],
-            manager,
-            max_rounds=3
-        )
-
-        self.assertFalse(
-            grant.get("real_launch_enabled", False)
-        )
+        with patch.dict(os.environ, {"DUAL_AGENT_TEST_MODE": ""}):
+            grant = issue(
+                self.root,
+                "real_one",
+                report3["fingerprint"],
+                manager,
+                max_rounds=3
+            )
+            self.assertTrue(grant["real_launch_enabled"])
 
         with self.assertRaises(RuntimeError):
             consume(
@@ -245,11 +243,11 @@ class DryRunTests(unittest.TestCase):
             self.assertEqual(sorted(pool.map(attempt, range(2))), [False, True])
         self.assertEqual(inspect(self.root, "real_one", manager)["status"], "used")
 
-    def test_real_start_stays_disabled_even_with_environment_opt_in(self):
+    def test_environment_opt_in_alone_cannot_start_real_run(self):
         manager = ProcessManager(self.root)
         with patch.dict(os.environ, {"DUAL_AGENT_ALLOW_CODEX": "1", "DUAL_AGENT_TEST_MODE": ""}), \
                 patch("process_manager.popen_in_job") as spawn:
-            with self.assertRaisesRegex(RuntimeError, "disabled"):
+            with self.assertRaisesRegex(ValueError, "Invalid authorization token"):
                 manager.start("real_one", mode="codex")
             spawn.assert_not_called()
 
@@ -257,18 +255,20 @@ class DryRunTests(unittest.TestCase):
         manager = ProcessManager(self.root)
         report = dry_run(self.root, "real_one", manager, max_rounds=3)
         grant = issue(self.root, "real_one", report["fingerprint"], manager, max_rounds=3)
-        with patch("process_manager.popen_in_job") as spawn:
-            with self.assertRaisesRegex(RuntimeError, "disabled"):
+        with patch.dict(os.environ, {"DUAL_AGENT_TEST_MODE": ""}), \
+                patch("process_manager.popen_in_job") as spawn:
+            with self.assertRaisesRegex(RuntimeError, "max_rounds"):
                 manager.start("real_one", mode="codex", max_rounds=10,
                               authorization_token=grant["token"])
             spawn.assert_not_called()
         self.assertEqual(inspect(self.root, "real_one", manager)["status"], "active")
 
-    def test_hard_lock_preserves_authorization_without_spawning(self):
+    def test_mock_only_lock_preserves_authorization_without_spawning(self):
         manager = ProcessManager(self.root)
         report = dry_run(self.root, "real_one", manager, max_rounds=3)
         grant = issue(self.root, "real_one", report["fingerprint"], manager, max_rounds=3)
-        with patch("process_manager.popen_in_job") as spawn:
+        with patch.dict(os.environ, {"DUAL_AGENT_TEST_MODE": "mock-only"}), \
+                patch("process_manager.popen_in_job") as spawn:
             with self.assertRaisesRegex(RuntimeError, "disabled"):
                 manager.start("real_one", mode="codex", max_rounds=3,
                               authorization_token=grant["token"])

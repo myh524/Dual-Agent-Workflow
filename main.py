@@ -13,7 +13,6 @@ from orchestrator import Orchestrator
 from workflow_lock import WorkflowLock, WorkflowLockedError
 from launch_safety import effective_config, load_snapshot, require_codex_opt_in, validate_real_project, validate_runtime_config, write_snapshot
 from managed_child_entry import verify_initial_child, verify_resume_child
-from windows_acl_report import inspect_runtime_acl
 
 
 ROOT = Path(__file__).resolve().parent
@@ -83,9 +82,9 @@ def _main():
         "mock_demo" if mode == "mock"
         else "codex_demo"
     )
-    # Reject direct and forged managed Codex launches before reading any snapshot.
+    # A managed command still needs the one-use credential from stdin below.
     try:
-        require_codex_opt_in(mode)
+        require_codex_opt_in(mode, managed=bool(args.launch_id and args.managed_run_id))
     except RuntimeError as exc:
         parser.error(str(exc))
     config = (load_snapshot(ROOT, project, args.launch_id) if args.launch_id else
@@ -132,10 +131,8 @@ def _main():
     workspace = ROOT / "workspace" / project
     runtime = ROOT / "runtime" / project
 
+    runner_permit = None
     if mode == "codex":
-        if not inspect_runtime_acl(ROOT, project)["ready"]:
-            print("Unsafe Windows ACL for real launch")
-            return 2
         try:
             validate_runtime_config(config)
             validate_real_project(ROOT, project, config)
@@ -146,8 +143,8 @@ def _main():
             parser.error("Real launch requires a managed credential")
         try:
             verifier = verify_resume_child if args.resume else verify_initial_child
-            verifier(ROOT, project, args.launch_id, args.managed_run_id,
-                     config["max_rounds"])
+            runner_permit = verifier(ROOT, project, args.launch_id, args.managed_run_id,
+                                     config["max_rounds"])
         except RuntimeError:
             print("Managed launch credential rejected")
             return 2
@@ -192,19 +189,24 @@ def _main():
             if not args.status and not args.launch_id:
                 write_snapshot(ROOT, project, datetime.now().strftime("%Y%m%d_%H%M%S_%f"), config)
             return run_locked(
-                args, config, mode, project, workspace, runtime
+                args, config, mode, project, workspace, runtime, runner_permit
             )
     except WorkflowLockedError as exc:
         print(exc)
         return 2
 
 
-def run_locked(args, config, mode, project, workspace, runtime):
+def run_locked(args, config, mode, project, workspace, runtime, runner_permit=None):
 
     if not args.resume:
         (runtime / "pause.request").unlink(missing_ok=True)
 
     state_manager = StateManager(runtime)
+    if mode == "mock":
+        runner = MockRunner(workspace, delay_seconds=args.mock_delay_seconds)
+    else:
+        runner = CodexRunner(ROOT, workspace, runtime, config,
+                             state_manager, runner_permit)
     state = state_manager.load()
 
     if mode == "codex":
@@ -255,20 +257,6 @@ def run_locked(args, config, mode, project, workspace, runtime):
                 "SYSTEM_RESUME",
                 project
             )
-
-    if mode == "mock":
-
-        runner = MockRunner(workspace, delay_seconds=args.mock_delay_seconds)
-
-    else:
-
-        runner = CodexRunner(
-            ROOT,
-            workspace,
-            runtime,
-            config,
-            state_manager
-        )
 
     orchestrator = Orchestrator(
         runner,

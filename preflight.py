@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from launch_safety import effective_config, validate_real_project, validate_runtime_config
+from launch_safety import effective_config, real_launch_available, validate_real_project, validate_runtime_config
 from project_store import validate_name
 from workflow_lock import WorkflowLock, WorkflowLockedError
 
@@ -113,4 +113,4 @@ def dry_run(root, project, manager, max_rounds=None):
             "config": ({role: {key: config[role].get(key) for key in ("model", "reasoning_effort", "sandbox")}
                         for role in ("reviewer", "executor")} if config else None),
             "max_rounds": config.get("max_rounds") if config else None,
-            "real_launch_enabled": False}
+            "real_launch_enabled": real_launch_available()}

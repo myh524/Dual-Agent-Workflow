@@ -1,7 +1,21 @@
-"""Shared managed-child credential handshake; does not authorize CodexRunner."""
+"""Shared managed-child credential handshake and process-local runner permit."""
 import sys
 
 from managed_launch_credential import verify_and_consume_credential
+
+
+_PERMIT_SEAL = object()
+
+
+class _RunnerPermit:
+    def __init__(self, seal):
+        if seal is not _PERMIT_SEAL:
+            raise RuntimeError("Invalid runner permit")
+        self._seal = seal
+
+
+def valid_runner_permit(permit):
+    return isinstance(permit, _RunnerPermit) and permit._seal is _PERMIT_SEAL
 
 
 def verify_initial_child(root, project, launch_id, run_id, max_rounds, stream=None):
@@ -10,9 +24,10 @@ def verify_initial_child(root, project, launch_id, run_id, max_rounds, stream=No
     secret = stream.readline(258)
     if not secret.endswith("\n") or len(secret) > 257:
         raise RuntimeError("Missing or malformed managed launch secret")
-    return verify_and_consume_credential(root, project, launch_id, run_id,
-                                         secret.rstrip("\r\n"), purpose="initial",
-                                         max_rounds=max_rounds)
+    verify_and_consume_credential(root, project, launch_id, run_id,
+                                  secret.rstrip("\r\n"), purpose="initial",
+                                  max_rounds=max_rounds)
+    return _RunnerPermit(_PERMIT_SEAL)
 
 
 def verify_resume_child(root, project, launch_id, run_id, max_rounds, stream=None):
@@ -21,6 +36,7 @@ def verify_resume_child(root, project, launch_id, run_id, max_rounds, stream=Non
     secret = stream.readline(258)
     if not secret.endswith("\n") or len(secret) > 257:
         raise RuntimeError("Missing or malformed managed resume secret")
-    return verify_and_consume_credential(root, project, launch_id, run_id,
-                                         secret.rstrip("\r\n"), purpose="resume",
-                                         max_rounds=max_rounds)
+    verify_and_consume_credential(root, project, launch_id, run_id,
+                                  secret.rstrip("\r\n"), purpose="resume",
+                                  max_rounds=max_rounds)
+    return _RunnerPermit(_PERMIT_SEAL)
