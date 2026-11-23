@@ -296,6 +296,13 @@ class Orchestrator:
                         }
                     )
 
+                    if report["status"] in {"blocked", "failed"}:
+                        return self.stop(
+                            state,
+                            "blocked" if report["status"] == "blocked" else "error",
+                            report["summary"]
+                        )
+
                 elif state["phase"] == "executing":
 
                     return self.stop(

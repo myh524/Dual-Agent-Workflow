@@ -37,6 +37,17 @@ class ManagedRealGateTests(unittest.TestCase):
                     CodexRunner(root, root / "workspace", root / "runtime", {}, object())
                 lookup.assert_not_called()
 
+    def test_standalone_runner_does_not_inherit_desktop_tool_routing(self):
+        with patch.dict(os.environ, {"CODEX_WINDOWS_REGISTERED_CORE": "1",
+                                     "CODEX_APP_TOOLS_PIPE_PATH": "inherited-pipe",
+                                     "CODEX_THREAD_ID": "parent-thread",
+                                     "DUAL_AGENT_TEST_MODE": ""}):
+            child = CodexRunner._standalone_env()
+        self.assertNotIn("CODEX_WINDOWS_REGISTERED_CORE", child)
+        self.assertNotIn("CODEX_APP_TOOLS_PIPE_PATH", child)
+        self.assertNotIn("CODEX_THREAD_ID", child)
+        self.assertEqual(child["PATH"], os.environ["PATH"])
+
     def test_direct_main_without_managed_credential_cannot_start(self):
         root = Path(__file__).resolve().parent
         env = {**os.environ, "DUAL_AGENT_TEST_MODE": "", "DUAL_AGENT_ALLOW_CODEX": "1"}
