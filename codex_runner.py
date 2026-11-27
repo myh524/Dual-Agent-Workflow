@@ -93,7 +93,8 @@ class CodexRunner:
 
         command = [
             self.codex,
-            "-a", "never"
+            "-a", "never",
+            "-c", 'windows.sandbox="mxc"'
         ]
 
         model = settings.get("model")
